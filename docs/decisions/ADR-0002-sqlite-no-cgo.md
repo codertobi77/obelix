@@ -5,7 +5,7 @@
 
 ## Context
 
-Obelix needs durable local state (projects, runs, tasks, approvals, artifacts,
+ΦBelix needs durable local state (projects, runs, tasks, approvals, artifacts,
 events) and must compile without toolchain prerequisites: requiring CGo would
 force a C compiler on every contributor and every build machine, and would
 complicate cross-compilation.

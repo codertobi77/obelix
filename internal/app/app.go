@@ -1,4 +1,4 @@
-// Package app wires the Obelix runtime: configuration, logging and lazy
+// Package app wires the ΦBelix runtime: configuration, logging and lazy
 // access to the database, gstack installation and configured agent. The
 // CLI layer consumes this composition root; nothing else builds services.
 package app
@@ -30,7 +30,7 @@ var (
 	BuildDate = "unknown"
 )
 
-// App is the composition root of an Obelix process.
+// App is the composition root of an ΦBelix process.
 type App struct {
 	Home string
 	Cwd  string

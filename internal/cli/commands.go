@@ -31,7 +31,7 @@ func newVersionCmd(a *app.App, out io.Writer) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "version",
-		Short: "Show the Obelix version",
+		Short: "Show the ΦBelix version",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			info := versionInfo{
 				Version:   app.Version,
@@ -61,7 +61,7 @@ type versionInfo struct {
 func newInitCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 	return &cobra.Command{
 		Use:   "init",
-		Short: "Initialize Obelix in this workspace and register the project",
+		Short: "Initialize ΦBelix in this workspace and register the project",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			items, err := a.InitWorkspace()
 			if err != nil {
@@ -131,7 +131,7 @@ func newDoctorCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Diagnose the Obelix environment",
+		Short: "Diagnose the ΦBelix environment",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			checks, err := collectChecks(a)
 			if err != nil {

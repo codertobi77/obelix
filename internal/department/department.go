@@ -1,4 +1,4 @@
-// Package department defines the six logical departments of the Obelix
+// Package department defines the six logical departments of the ΦBelix
 // agency. Departments structure the work: tasks, workflows, skills and
 // agents all reference a department. Business logic per department is
 // deliberately out of scope for v0.1.

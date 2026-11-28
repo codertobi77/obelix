@@ -1,4 +1,4 @@
-// Package configs embeds the default configuration shipped with Obelix.
+// Package configs embeds the default configuration shipped with ΦBelix.
 package configs
 
 import _ "embed"

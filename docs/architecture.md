@@ -5,7 +5,7 @@ This document describes the architecture actually implemented in v0.1.
 ## Goals and constraints
 
 - Local-first CLI tool; no server, no daemon, no Docker.
-- No AI model runs inside Obelix; agents are external processes.
+- No AI model runs inside ΦBelix; agents are external processes.
 - Modular monolith: one binary, clear package boundaries.
 - Must run on modest hardware: sequential by default, bounded memory, bounded time.
 
@@ -70,7 +70,7 @@ defaults. An installation is valid when it holds SKILL.md files (shallow probe).
 Skill discovery walks the tree to depth 4 (skipping `node_modules`, `.git`, build
 directories), parses YAML frontmatter (name, description, version, allowed-tools,
 triggers), deduplicates by name keeping the shallowest copy and recording variants,
-and reports unreadable files as issues. Obelix reads gstack files only.
+and reports unreadable files as issues. ΦBelix reads gstack files only.
 
 ## Agent abstraction
 
@@ -87,7 +87,7 @@ and reports unreadable files as issues. Obelix reads gstack files only.
 - returns non-zero exits as data (`Result.ExitCode`), launch failures and
   timeouts as errors (`ErrTimeout`).
 
-This is deliberately **not** a sandbox: Obelix applies limits and hygiene, it does
+This is deliberately **not** a sandbox: ΦBelix applies limits and hygiene, it does
 not claim to isolate external processes.
 
 ## Workflow engine

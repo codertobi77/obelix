@@ -1,16 +1,16 @@
-# Obelix φbelix
+# ΦBelix
 
 `golang` `go` `cli` `tui` `ai-agents` `agent-orchestration` `gstack` `saas-builder` `developer-tools` `open-source` `automation` `software-engineering`
 
 **Your AI-powered SaaS development agency. From idea to production, right from your terminal.**
 
-Obelix is a terminal-driven agency for building SaaS products: it organizes the work
+ΦBelix is a terminal-driven agency for building SaaS products: it organizes the work
 like a real software agency would, orchestrates external coding agents, and keeps a
 traceable memory of everything that happens. It takes a project from the first idea
 to production through an explicit workflow, with human validation at the strategic
 moments.
 
-Obelix is **not** a wrapper around a coding agent. It is the organization layer on top:
+ΦBelix is **not** a wrapper around a coding agent. It is the organization layer on top:
 
 - six specialized departments (Executive, Product, Design, Engineering, Quality & Security, Operations),
 - a lifecycle of workflows with explicit states, exit criteria and human approvals,
@@ -23,9 +23,9 @@ Obelix is **not** a wrapper around a coding agent. It is the organization layer 
 
 Coding agents are powerful but unorganized: they forget context, blur responsibilities,
 declare victory without evidence, and take irreversible actions without asking.
-Obelix adds the missing agency layer:
+ΦBelix adds the missing agency layer:
 
-| Without Obelix | With Obelix |
+| Without ΦBelix | With ΦBelix |
 |---|---|
 | One giant chat with an agent | Work split across departments and steps |
 | Context lost between sessions | Projects, events and artifacts in SQLite |
@@ -61,7 +61,7 @@ Obelix adds the missing agency layer:
 
 Key principles:
 
-- **No AI models inside Obelix.** Agents run as external processes.
+- **No AI models inside ΦBelix.** Agents run as external processes.
 - **gstack is a dependency, not a fork.** Its files are read, never modified.
 - **Local-first.** No server, no Docker, no daemon required.
 - **Explicit autonomy.** Ordinary analysis runs alone; strategy and destructive
@@ -73,7 +73,7 @@ Key principles:
 - Optional: a [gstack](https://github.com/) installation for skill discovery
   (auto-discovered at `~/.claude/skills/gstack`, `$GSTACK_HOME`, or set `gstack.path`).
 - Optional: any coding agent executable you want to drive (e.g. Claude Code, Kilo,
-  or any CLI). Nothing is hardwired: Obelix talks to executables, one request at a time.
+  or any CLI). Nothing is hardwired: ΦBelix talks to executables, one request at a time.
 
 ## Install and build
 
@@ -123,7 +123,7 @@ Commands producing structured data accept `--json`.
 
 ## Configure gstack
 
-Obelix discovers gstack automatically in the common locations and never assumes a
+ΦBelix discovers gstack automatically in the common locations and never assumes a
 single install path. Precedence:
 
 1. `gstack.path` in the configuration,
@@ -158,7 +158,7 @@ agent:
 ```
 
 The agent is detected with `obelix doctor` / `obelix init` and registered in the
-database for traceability. Skills are instructions for a compatible agent; Obelix
+database for traceability. Skills are instructions for a compatible agent; ΦBelix
 selects a skill and hands its instructions to the agent — it does not execute
 skill files itself.
 

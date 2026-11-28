@@ -1,4 +1,4 @@
-// Package core provides small building blocks shared across Obelix packages.
+// Package core provides small building blocks shared across ΦBelix packages.
 package core
 
 import (

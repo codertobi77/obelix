@@ -1,4 +1,4 @@
-// Package approval implements the human validation layer of Obelix.
+// Package approval implements the human validation layer of ΦBelix.
 // Ordinary work runs autonomously; strategic and irreversible actions
 // always go through an explicit, traceable approval. There is no bypass.
 package approval

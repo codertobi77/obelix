@@ -1,4 +1,4 @@
-// Package cli implements the Obelix command line interface with Cobra.
+// Package cli implements the ΦBelix command line interface with Cobra.
 // Every essential operation is available without any GUI or TUI.
 package cli
 
@@ -11,16 +11,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const banner = `   ___  ______ ____   ___   ___    ___
-  / _ \ | ___ \  _ \ / _ \ / _ \  / _ \
- | | | || |_/ / | | | | | | | | |/ /_ \
- | |_| ||  _ <| | | | |_| | |_| ||  _  |
-  \___/ |_| \_\ |_| |_|\___/ \___/ \_\(_)
-
- φbelix — your AI-powered SaaS development agency.
+const banner = `
+   ΦBelix
+   ──────
+   your AI-powered SaaS development agency.
 `
 
-// Run boots the Obelix CLI: it builds the composition root, wires the
+// Run boots the ΦBelix CLI: it builds the composition root, wires the
 // command tree and maps errors to a process exit code. Errors are printed
 // once, prefixed with the binary name.
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -43,12 +40,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// New builds the complete Obelix command tree.
+// New builds the complete ΦBelix command tree.
 func New(a *app.App, out, errOut io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "obelix",
 		Short:         "Your AI-powered SaaS development agency",
-		Long:          banner + "\nFrom idea to production, right from your terminal.\nObelix orchestrates external coding agents and gstack skills across six departments.",
+		Long:          banner + "\nFrom idea to production, right from your terminal.\nΦBelix orchestrates external coding agents and gstack skills across six departments.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

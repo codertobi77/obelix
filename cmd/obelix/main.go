@@ -1,4 +1,4 @@
-// Command obelix is the entry point of the Obelix agency CLI.
+// Command obelix is the entry point of the ΦBelix agency CLI.
 package main
 
 import (

@@ -1,4 +1,4 @@
-// Package storage provides Obelix persistence: a SQLite-backed store
+// Package storage provides ΦBelix persistence: a SQLite-backed store
 // (modernc.org/sqlite, no CGo required), versioned migrations and
 // repositories for the core entities. Large content (specifications,
 // reports, documents) stays on disk; the store keeps metadata and
@@ -18,7 +18,7 @@ import (
 // ErrNotFound is returned by lookups when the requested row does not exist.
 var ErrNotFound = errors.New("not found")
 
-// Store wraps the SQLite database holding Obelix state.
+// Store wraps the SQLite database holding ΦBelix state.
 type Store struct {
 	db   *sql.DB
 	path string
@@ -38,7 +38,7 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
 	}
-	// SQLite handles one writer at a time; Obelix is sequential by default.
+	// SQLite handles one writer at a time; ΦBelix is sequential by default.
 	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
 		db.Close()

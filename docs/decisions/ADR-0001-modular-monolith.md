@@ -5,13 +5,13 @@
 
 ## Context
 
-Obelix must be a terminal tool an individual developer can install and run
+ΦBelix must be a terminal tool an individual developer can install and run
 anywhere, while still organizing work like an agency. A microservice setup or a
 client/server split would violate the local-first constraint.
 
 ## Decision
 
-Build Obelix as a **modular monolith**: one Go binary, strict package
+Build ΦBelix as a **modular monolith**: one Go binary, strict package
 boundaries under `internal/`, dependency direction always downward
 (`cmd → cli → app → services → storage/core`). There is no `pkg/` in v0.1
 because nothing is intended for external import yet; introducing one later is

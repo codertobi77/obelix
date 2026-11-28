@@ -1,4 +1,4 @@
-// Package tui provides the optional Obelix dashboard built with
+// Package tui provides the optional ΦBelix dashboard built with
 // Bubble Tea. It is a read-only overview: every operation remains
 // available from the CLI, and the TUI never launches anything on its own.
 package tui
@@ -60,7 +60,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // View renders the dashboard.
 func (m model) View() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("OBELIX φbelix") + labelStyle.Render("  ·  dashboard") + "\n")
+	b.WriteString(titleStyle.Render("ΦBelix") + labelStyle.Render("  ·  dashboard") + "\n")
 	b.WriteString(sepStyle.Render(strings.Repeat("─", max(20, m.width-1))) + "\n\n")
 
 	project := m.info.ProjectName

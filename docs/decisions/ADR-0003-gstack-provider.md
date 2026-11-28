@@ -5,14 +5,14 @@
 
 ## Context
 
-gstack supplies the working methods (skills) Obelix uses. The installation
-location varies per machine, the skill set evolves independently of Obelix, and
+gstack supplies the working methods (skills) ΦBelix uses. The installation
+location varies per machine, the skill set evolves independently of ΦBelix, and
 the real layout contains several skill roots (generated copies, canonical
 sources, variant sets) that can duplicate the same skill under different paths.
 
 ## Decision
 
-- gstack is a **dependency, read-only**: Obelix never modifies its files.
+- gstack is a **dependency, read-only**: ΦBelix never modifies its files.
 - Skill discovery is **dynamic**: scan candidate roots to a bounded depth,
   parse `SKILL.md` YAML frontmatter, deduplicate by name keeping the
   shallowest path, record other copies as variants, and report invalid files

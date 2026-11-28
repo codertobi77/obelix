@@ -1,6 +1,6 @@
 package core
 
-// ApprovalCategories lists the canonical approval categories Obelix knows.
+// ApprovalCategories lists the canonical approval categories ΦBelix knows.
 // It is the single source of truth consumed by configuration validation and
 // by any code that must reason about protected categories.
 var ApprovalCategories = []string{

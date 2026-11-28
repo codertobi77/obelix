@@ -1,4 +1,4 @@
-// Package project manages Obelix projects: the .obelix workspace marker
+// Package project manages ΦBelix projects: the .obelix workspace marker
 // inside a repository and their registration in the central database.
 package project
 
@@ -13,10 +13,10 @@ import (
 )
 
 // ErrNotInitialized is returned when the current directory (or any of its
-// parents) is not an initialized Obelix project.
+// parents) is not an initialized ΦBelix project.
 var ErrNotInitialized = errors.New("workspace not initialized in this directory (or any parent): run `obelix init`")
 
-// MarkerDir is the per-project directory Obelix creates inside a repo.
+// MarkerDir is the per-project directory ΦBelix creates inside a repo.
 const MarkerDir = ".obelix"
 
 // Service registers and resolves projects.
@@ -30,7 +30,7 @@ func New(store *storage.Store, clock core.Clock) *Service {
 	return &Service{store: store, clock: clock}
 }
 
-// Init prepares the current directory as an Obelix project: it creates
+// Init prepares the current directory as an ΦBelix project: it creates
 // .obelix/ with an empty project configuration when missing, then
 // registers (or refreshes) the project in the database. Existing files
 // are never overwritten, so Init is idempotent.
@@ -54,7 +54,7 @@ func (s *Service) Init(cwd string) (*storage.Project, error) {
 	fresh := true
 	if _, err := os.Stat(cfgPath); err == nil {
 		fresh = false
-	} else if err := os.WriteFile(cfgPath, []byte("# Obelix project configuration. Overrides ~/.obelix/config.yaml.\n"), 0o644); err != nil {
+	} else if err := os.WriteFile(cfgPath, []byte("# ΦBelix project configuration. Overrides ~/.obelix/config.yaml.\n"), 0o644); err != nil {
 		return nil, fmt.Errorf("write %s: %w", cfgPath, err)
 	}
 

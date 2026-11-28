@@ -41,7 +41,7 @@ func TestRootShowsBanner(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr: %s", code, "empty")
 	}
-	if !strings.Contains(out, "φbelix") || !strings.Contains(out, "Usage:") {
+	if !strings.Contains(out, "ΦBelix") || !strings.Contains(out, "Usage:") {
 		t.Errorf("banner must show the brand and usage, got:\n%s", out)
 	}
 }

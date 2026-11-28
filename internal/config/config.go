@@ -1,4 +1,4 @@
-// Package config defines the Obelix configuration model: structures,
+// Package config defines the ΦBelix configuration model: structures,
 // built-in defaults, layered loading (defaults <- global <- project),
 // validation and secret redaction.
 package config
@@ -12,7 +12,7 @@ import (
 	"github.com/obelix-agency/obelix/internal/core"
 )
 
-// Config is the effective Obelix configuration.
+// Config is the effective ΦBelix configuration.
 type Config struct {
 	App       App       `yaml:"app"       json:"app"`
 	Workspace Workspace `yaml:"workspace" json:"workspace"`
@@ -29,12 +29,12 @@ type App struct {
 	Version string `yaml:"version" json:"version"`
 }
 
-// Workspace locates the global Obelix workspace directory.
+// Workspace locates the global ΦBelix workspace directory.
 type Workspace struct {
 	Path string `yaml:"path" json:"path"`
 }
 
-// Agent configures the external programming agent used by Obelix.
+// Agent configures the external programming agent used by ΦBelix.
 // v0.1 ships a single provider: "generic", driven by an executable and
 // fixed arguments. The instruction is transmitted on stdin unless one of
 // the arguments contains the "{instruction}" placeholder.
@@ -76,7 +76,7 @@ type UI struct {
 // configs/default.yaml, which is the file written by `obelix init`.
 func Default() *Config {
 	return &Config{
-		App:       App{Name: "obelix", Version: "0.1.0"},
+		App:       App{Name: "ΦBelix", Version: "0.1.0"},
 		Workspace: Workspace{Path: "~/.obelix"},
 		Agent:     Agent{Provider: "generic", Timeout: 1800},
 		Gstack:    Gstack{Enabled: true, AutoDiscover: true},

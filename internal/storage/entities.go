@@ -1,6 +1,6 @@
 package storage
 
-// Project is a software project driven by Obelix, identified by its root
+// Project is a software project driven by ΦBelix, identified by its root
 // path on disk.
 type Project struct {
 	ID          string `json:"id"`

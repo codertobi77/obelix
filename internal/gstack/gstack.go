@@ -1,5 +1,5 @@
 // Package gstack integrates the external gstack dependency as a skill
-// provider. gstack supplies the working methods; Obelix discovers its
+// provider. gstack supplies the working methods; ΦBelix discovers its
 // installation dynamically, reads the SKILL.md metadata and never modifies
 // its files.
 package gstack

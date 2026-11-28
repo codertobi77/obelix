@@ -8,7 +8,7 @@ import (
 )
 
 // envAllowlist lists the variables a child agent process may inherit from
-// the Obelix environment. Everything else is dropped so that shell state,
+// the ΦBelix environment. Everything else is dropped so that shell state,
 // tokens and unrelated secrets are not leaked to external processes.
 var envAllowlist = []string{
 	"PATH",

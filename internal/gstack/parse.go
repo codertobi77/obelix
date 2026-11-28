@@ -24,7 +24,7 @@ type frontmatter struct {
 // ParseSkillMD reads one SKILL.md file and extracts its metadata. The
 // file must start with a YAML frontmatter block delimited by --- lines
 // containing at least a name and a description. The instruction body is
-// left untouched: Obelix reads instructions, it does not interpret them.
+// left untouched: ΦBelix reads instructions, it does not interpret them.
 func ParseSkillMD(path string) (*skill.Skill, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

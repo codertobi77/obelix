@@ -61,7 +61,7 @@ type Definition struct {
 	Steps []Step `json:"steps"`
 }
 
-// Standard returns the canonical Obelix lifecycle:
+// Standard returns the canonical ΦBelix lifecycle:
 // Discovery → Specification → Design → Architecture → Development →
 // Quality Assurance → Security Review → Delivery → Retrospective.
 func Standard() Definition {

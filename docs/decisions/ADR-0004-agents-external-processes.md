@@ -5,7 +5,7 @@
 
 ## Context
 
-Coding agents differ in CLI conventions and capabilities. Obelix must not be
+Coding agents differ in CLI conventions and capabilities. ΦBelix must not be
 built around one vendor, must never run models in-process, and must not hand
 user data to a shell.
 
@@ -20,7 +20,7 @@ user data to a shell.
 - Guards: bounded timeout with clean termination, stdout/stderr capped at
   1 MiB with truncation flags, environment allowlist for children,
   validated working directory, non-zero exits returned as data.
-- Obelix is not a sandbox: it applies limits and hygiene without claiming
+- ΦBelix is not a sandbox: it applies limits and hygiene without claiming
   perfect isolation.
 
 ## Consequences

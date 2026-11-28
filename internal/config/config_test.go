@@ -14,8 +14,8 @@ import (
 
 func TestDefaultValues(t *testing.T) {
 	c := Default()
-	if c.App.Name != "obelix" {
-		t.Errorf("app.name = %q, want %q", c.App.Name, "obelix")
+	if c.App.Name != "ΦBelix" {
+		t.Errorf("app.name = %q, want %q", c.App.Name, "ΦBelix")
 	}
 	if c.Agent.Provider != "generic" {
 		t.Errorf("agent.provider = %q, want %q", c.Agent.Provider, "generic")

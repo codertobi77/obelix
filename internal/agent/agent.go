@@ -1,5 +1,5 @@
 // Package agent defines the provider-agnostic abstraction used to drive
-// external programming agents as separate processes. Obelix never embeds
+// external programming agents as separate processes. ΦBelix never embeds
 // AI models: it orchestrates executables such as coding agents.
 package agent
 

@@ -1,6 +1,6 @@
-// Package skill defines the generic skill model of Obelix. Skills are
+// Package skill defines the generic skill model of ΦBelix. Skills are
 // instructions destined for a compatible external agent; they come from
-// providers such as gstack and are never executed by Obelix itself.
+// providers such as gstack and are never executed by ΦBelix itself.
 package skill
 
 import "context"
