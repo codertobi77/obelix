@@ -8,10 +8,10 @@ package evidence
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/obelix-agency/obelix/internal/core"
 	"github.com/obelix-agency/obelix/internal/storage"
 	"github.com/obelix-agency/obelix/internal/workflow"
 )
@@ -127,26 +127,13 @@ func contentHasMarker(content, want string) bool {
 	return false
 }
 
-// safeJoin resolves rel under root and refuses anything that would escape
-// the project directory, including through symlinks. Artifact paths come
-// from the database, but they are treated as untrusted data.
+// safeJoin resolves rel under the project root and refuses anything that
+// would escape it, including through symlinks. Artifact paths come from
+// the database, but they are treated as untrusted data.
 func safeJoin(root, rel string) (string, error) {
-	absRoot, err := filepath.Abs(root)
+	full, err := core.ResolveWithin(root, rel)
 	if err != nil {
-		return "", fmt.Errorf("resolve project root: %w", err)
-	}
-	if resolvedRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
-		absRoot = resolvedRoot
-	}
-	full := filepath.Join(absRoot, rel)
-	if resolved, err := filepath.EvalSymlinks(full); err == nil {
-		full = resolved
-	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("resolve %q: %w", rel, err)
-	}
-	inside, err := filepath.Rel(absRoot, full)
-	if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) || filepath.IsAbs(inside) {
-		return "", fmt.Errorf("path %q escapes the project directory", rel)
+		return "", fmt.Errorf("path %q escapes the project directory: %w", rel, err)
 	}
 	return full, nil
 }

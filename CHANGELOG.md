@@ -4,6 +4,30 @@ All notable changes to ΦBelix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 semantic versioning.
 
+## 0.3.1 — Post-audit hardening
+
+Corrections from the v0.3.0 commit audit; no architecture or scope change.
+
+### Fixed
+
+- **Project isolation in `run resume`**: a run can only be resumed from the
+  project that started it; the engine refuses before any state change or
+  agent launch (`orchestration.Resume`).
+- **Approvals keep their step evidence**: each workflow-step approval is
+  attached to the step it validates (migration 4, `approvals.step`);
+  `approvals show` displays that step's evidence even after the workflow
+  moved on. The engine refuses a decision whose step does not match the
+  run's current step.
+- **Artifact writes hardened**: destination directories are resolved
+  through symlinks and confined to the project (symlinked artifact roots
+  or subdirectories pointing outside are refused), files are written to a
+  temporary file in the verified directory, fsynced, then renamed
+  atomically; names carry a random suffix so concurrent attempts never
+  collide; temporary files are cleaned up on failure; the SQLite row and
+  event are created only after the file is in place. Filesystem and
+  SQLite are not a distributed transaction — a crash can leave an orphan
+  file (ignored by database-driven evidence), never a row without its file.
+
 ## 0.3.0 — Orchestration Engine
 
 First real orchestration path: a mission runs from the terminal to a

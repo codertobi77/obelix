@@ -4,9 +4,9 @@ import "fmt"
 
 // CreateApproval inserts a new approval request.
 func (s *Store) CreateApproval(a Approval) error {
-	_, err := s.db.Exec(`INSERT INTO approvals (id, project_id, run_id, kind, subject, reason, status, decided_by, decided_at, note, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.ProjectID, a.RunID, a.Kind, a.Subject, a.Reason, a.Status, a.DecidedBy, a.DecidedAt, a.Note, a.CreatedAt)
+	_, err := s.db.Exec(`INSERT INTO approvals (id, project_id, run_id, step, kind, subject, reason, status, decided_by, decided_at, note, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.ProjectID, a.RunID, a.Step, a.Kind, a.Subject, a.Reason, a.Status, a.DecidedBy, a.DecidedAt, a.Note, a.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create approval: %w", err)
 	}
@@ -16,9 +16,9 @@ func (s *Store) CreateApproval(a Approval) error {
 // GetApproval returns the approval with the given ID.
 func (s *Store) GetApproval(id string) (*Approval, error) {
 	var a Approval
-	err := s.db.QueryRow(`SELECT id, project_id, run_id, kind, subject, reason, status, decided_by, decided_at, note, created_at
+	err := s.db.QueryRow(`SELECT id, project_id, run_id, step, kind, subject, reason, status, decided_by, decided_at, note, created_at
 		FROM approvals WHERE id = ?`, id).
-		Scan(&a.ID, &a.ProjectID, &a.RunID, &a.Kind, &a.Subject, &a.Reason, &a.Status, &a.DecidedBy, &a.DecidedAt, &a.Note, &a.CreatedAt)
+		Scan(&a.ID, &a.ProjectID, &a.RunID, &a.Step, &a.Kind, &a.Subject, &a.Reason, &a.Status, &a.DecidedBy, &a.DecidedAt, &a.Note, &a.CreatedAt)
 	if isNoRows(err) {
 		return nil, fmt.Errorf("%w: approval %q", ErrNotFound, id)
 	}
@@ -45,7 +45,7 @@ func (s *Store) UpdateApprovalDecision(id, status, decidedBy, decidedAt, note st
 // ListApprovals returns the approvals of a project (all approvals when
 // projectID is empty), newest first.
 func (s *Store) ListApprovals(projectID string) ([]Approval, error) {
-	q := `SELECT id, project_id, run_id, kind, subject, reason, status, decided_by, decided_at, note, created_at FROM approvals`
+	q := `SELECT id, project_id, run_id, step, kind, subject, reason, status, decided_by, decided_at, note, created_at FROM approvals`
 	args := []any{}
 	if projectID != "" {
 		q += ` WHERE project_id = ?`
@@ -60,7 +60,7 @@ func (s *Store) ListApprovals(projectID string) ([]Approval, error) {
 	var out []Approval
 	for rows.Next() {
 		var a Approval
-		if err := rows.Scan(&a.ID, &a.ProjectID, &a.RunID, &a.Kind, &a.Subject, &a.Reason, &a.Status, &a.DecidedBy, &a.DecidedAt, &a.Note, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.ProjectID, &a.RunID, &a.Step, &a.Kind, &a.Subject, &a.Reason, &a.Status, &a.DecidedBy, &a.DecidedAt, &a.Note, &a.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan approval: %w", err)
 		}
 		out = append(out, a)

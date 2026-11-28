@@ -117,7 +117,8 @@ type Approval struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"project_id"`
 	RunID     string `json:"run_id"`
-	Kind      string `json:"kind"` // architecture | scope_changes | deployment | publishing | destructive_operations | ...
+	Kind      string `json:"kind"` // architecture | scope_changes | deployment | publishing | destructive_operations | workflow_step | ...
+	Step      string `json:"step"` // workflow step validated by a step approval (empty for policy approvals)
 	Subject   string `json:"subject"`
 	Reason    string `json:"reason"`
 	Status    string `json:"status"` // pending | approved | rejected | auto

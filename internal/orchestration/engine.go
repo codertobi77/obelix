@@ -146,6 +146,12 @@ func (e *Engine) Resume(proj *storage.Project, runID string, noSkill bool) (*sto
 	if err != nil {
 		return nil, err
 	}
+	// Project isolation first: a run belongs to the project that started
+	// it and may only be resumed from there, before any other check or
+	// state change.
+	if run.ProjectID != proj.ID {
+		return nil, fmt.Errorf("run %s belongs to project %q, not to %q", run.ID, run.ProjectID, proj.ID)
+	}
 	switch run.Status {
 	case storage.RunRunning:
 		// A previous execution may have died. The per-run lock is the
@@ -232,6 +238,12 @@ func (e *Engine) OnApprovalDecided(approvalID string, approved bool, by, note st
 	if err != nil {
 		return nil, err
 	}
+	// A step approval belongs to the step it validates: the engine must
+	// never apply it to another step's evidence.
+	if a.Step != "" && a.Step != run.CurrentState {
+		return nil, fmt.Errorf("%w: approval %s belongs to step %q but run %s is at %q",
+			storage.ErrStatusConflict, approvalID, a.Step, run.ID, run.CurrentState)
+	}
 	if run.Status != storage.RunAwaitingApproval {
 		return nil, fmt.Errorf("%w: run %s is %q, not awaiting approval", storage.ErrStatusConflict, run.ID, run.Status)
 	}
@@ -268,7 +280,14 @@ func (e *Engine) OnApprovalDecided(approvalID string, approved bool, by, note st
 			return err
 		}
 
-		if _, err := tx.BumpEvidenceToPassed(run.ID, run.CurrentState, by, approvalID, now); err != nil {
+		// The approval is anchored to its own step: promote that step's
+		// evidence only (fall back to the current state for approvals
+		// created before the step column existed).
+		promotedStep := run.CurrentState
+		if a.Step != "" {
+			promotedStep = a.Step
+		}
+		if _, err := tx.BumpEvidenceToPassed(run.ID, promotedStep, by, approvalID, now); err != nil {
 			return err
 		}
 		fsm, err := runAt(def, run.ID, workflow.State(run.CurrentState))

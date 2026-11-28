@@ -111,6 +111,7 @@ func (s *Service) RequestStep(projectID, runID, step, subject, reason string) (*
 		ID:        core.NewID("apr"),
 		ProjectID: projectID,
 		RunID:     runID,
+		Step:      step,
 		Kind:      "workflow_step",
 		Subject:   subject,
 		Reason:    reason,

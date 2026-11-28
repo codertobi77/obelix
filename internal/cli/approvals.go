@@ -102,7 +102,15 @@ func newApprovalsShowCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 					return err
 				}
 				payload["run"] = run
-				rows, err := db.ListEvidence(ap.RunID, run.CurrentState)
+				// Show the evidence of the step this approval validates,
+				// even after the workflow moved on. Approvals created
+				// before the step column existed fall back to the run's
+				// current state.
+				step := ap.Step
+				if step == "" {
+					step = run.CurrentState
+				}
+				rows, err := db.ListEvidence(ap.RunID, step)
 				if err != nil {
 					return err
 				}

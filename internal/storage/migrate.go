@@ -151,6 +151,15 @@ var migrations = []migration{
 			`CREATE INDEX idx_evidence_run ON evidence(run_id)`,
 		},
 	},
+	{
+		// Version 4 attaches each workflow-step approval to the step it
+		// validates, so approvals keep displaying the right evidence even
+		// after the workflow has moved on.
+		Version: 4,
+		Stmts: []string{
+			`ALTER TABLE approvals ADD COLUMN step TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 // Migrate applies all pending migrations in order, each inside a

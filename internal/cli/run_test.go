@@ -248,6 +248,62 @@ func TestRunRejectRequestsRevision(t *testing.T) {
 	}
 }
 
+// TestApprovalsShowKeepsStepEvidence covers the traceability correction:
+// after Discovery is approved and the workflow moves to Specification,
+// inspecting the old Discovery approval must still show the Discovery
+// evidence, not the current step's evidence.
+func TestApprovalsShowKeepsStepEvidence(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	startDiscovery(t, cfg)
+	discoveryApproval := pendingApprovalIDFromCLI(t, cfg)
+
+	if after := decideApproval(t, cfg, discoveryApproval, true, "tobi", ""); after.Status != "pending" || after.CurrentState != "specification" {
+		t.Fatalf("after approval 1 = %s/%s, want pending/specification", after.Status, after.CurrentState)
+	}
+
+	code, out, errOut := runCLI(t, "--config", cfg, "approvals", "show", discoveryApproval, "--json")
+	if code != 0 {
+		t.Fatalf("approvals show exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var payload struct {
+		Approval struct {
+			ID   string `json:"id"`
+			Step string `json:"step"`
+		} `json:"approval"`
+		Run struct {
+			CurrentState string `json:"current_state"`
+		} `json:"run"`
+		Evidence []struct {
+			Criterion string `json:"criterion"`
+			Status    string `json:"status"`
+		} `json:"evidence"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("invalid show json: %v\n%s", err, out)
+	}
+	if payload.Approval.Step != "discovery" {
+		t.Errorf("approval step = %q, want discovery", payload.Approval.Step)
+	}
+	if payload.Run.CurrentState != "specification" {
+		t.Errorf("run state = %q, want specification (workflow has moved on)", payload.Run.CurrentState)
+	}
+	if len(payload.Evidence) != 2 {
+		t.Fatalf("evidence rows = %d, want 2 discovery rows", len(payload.Evidence))
+	}
+	for _, e := range payload.Evidence {
+		if e.Status != "passed" {
+			t.Errorf("discovery evidence %q = %s, want passed after approval", e.Criterion, e.Status)
+		}
+	}
+	if payload.Evidence[0].Criterion != "opportunity brief captured" {
+		t.Errorf("evidence must be the Discovery step's, got %+v", payload.Evidence)
+	}
+}
+
 func TestRunListAndShowJSON(t *testing.T) {
 	home := tempEnv(t)
 	cfg := runFixtureConfig(t, home, fakeAgentScript)

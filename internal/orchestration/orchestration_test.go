@@ -146,6 +146,10 @@ func writeScript(t *testing.T, dir, name, body string) string {
 	return path
 }
 
+func (h *harness) depsProjects() *project.Service {
+	return project.New(h.store, core.SystemClock())
+}
+
 func mustStart(h *harness, noSkill bool) *storage.WorkflowRun {
 	h.t.Helper()
 	run, err := h.engine.Start(h.proj, "validate the opportunity", noSkill)
@@ -607,6 +611,68 @@ func TestRejectWithoutNoteResumesPlainly(t *testing.T) {
 	}
 	if strings.Contains(string(captured), "## Revision feedback") {
 		t.Errorf("no feedback was recorded: the retry mission must not contain a revision section:\n%s", captured)
+	}
+}
+
+func TestResumeRefusesRunFromAnotherProject(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+	before := mustGetRun(h, run.ID)
+
+	// A second, distinct project tries to resume the first project's run.
+	otherDir := t.TempDir()
+	other, err := h.depsProjects().Init(otherDir)
+	if err != nil {
+		t.Fatalf("Init other project: %v", err)
+	}
+
+	resumed, resumeErr := h.engine.Resume(other, run.ID, false)
+	if resumeErr == nil {
+		t.Fatal("resuming a run from another project must be refused")
+	}
+	if !strings.Contains(resumeErr.Error(), "project") {
+		t.Errorf("error must explain the project mismatch: %v", resumeErr)
+	}
+	_ = resumed
+	after := mustGetRun(h, run.ID)
+	if after.Status != before.Status || after.CurrentState != before.CurrentState || after.OwnerID != before.OwnerID {
+		t.Errorf("the run must be untouched: before %+v after %+v", before, after)
+	}
+	tasks, _ := h.store.ListTasks(run.ID)
+	for _, tsk := range tasks {
+		if tsk.Status == storage.TaskInProgress {
+			t.Errorf("no task must have started for a refused resume: %+v", tsk)
+		}
+	}
+}
+
+func TestOnApprovalRefusesForeignStep(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+
+	// A step approval claiming Specification while the run waits on
+	// Discovery: the decision must be refused, evidence untouched.
+	foreign := storage.Approval{
+		ID: core.NewID("apr"), ProjectID: run.ProjectID, RunID: run.ID,
+		Step: "specification", Kind: "workflow_step",
+		Subject: "forged specification approval", Status: "pending", CreatedAt: "t",
+	}
+	if err := h.store.CreateApproval(foreign); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.engine.OnApprovalDecided(foreign.ID, true, "tobi", ""); err == nil {
+		t.Fatal("an approval for another step must be refused")
+	}
+	evidence, _ := h.store.ListEvidence(run.ID, "discovery")
+	for _, e := range evidence {
+		if e.Status == storage.EvidencePassed && e.Mechanism == "human" {
+			t.Errorf("discovery human evidence must not be promoted by a foreign approval: %+v", e)
+		}
+	}
+	a, _ := h.store.GetApproval(foreign.ID)
+	if a.Status != "pending" {
+		t.Errorf("the forged approval must stay pending, got %s", a.Status)
 	}
 }
 
