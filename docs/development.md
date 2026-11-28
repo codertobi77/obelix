@@ -1,0 +1,65 @@
+# Development
+
+## Setup
+
+1. Install Go 1.26+ (no sudo needed):
+
+   ```sh
+   sh scripts/install-go.sh
+   ```
+
+   or use your own toolchain. Then make sure `go` is on PATH
+   (`export PATH="$HOME/.local/go/bin:$PATH"`).
+
+2. Fetch module dependencies:
+
+   ```sh
+   go mod tidy
+   ```
+
+## Build, test, lint
+
+```sh
+make build   # bin/obelix (version stamped via -ldflags)
+make test    # go test ./...
+make lint    # go vet ./... + gofmt check
+make fmt     # gofmt -w .
+make run     # build then run
+make clean   # remove bin/
+```
+
+## Layout conventions
+
+- `cmd/obelix` stays minimal: `main` only calls `cli.Run`.
+- `internal/` holds all business code; nothing is exported publicly yet, hence
+  no `pkg/`.
+- New cross-cutting primitives (IDs, time) go to `internal/core`.
+- New persisted entities: add the struct in `internal/storage/entities.go`, the
+  repository in a dedicated file, and — for schema changes — a **new** migration
+  entry in `migrations` (never edit an applied migration).
+- CLI commands live in `internal/cli`; anything reusable by `doctor`/`status`
+  goes through `internal/cli/diagnostics.go` collectors.
+
+## Testing guidelines
+
+- Tests use the standard library (`testing`) only.
+- Tests must not require network, a real gstack installation, or a real agent:
+  use `t.TempDir()` fixtures for gstack trees and system executables
+  (`cat`, `false`, `sleep`) for the agent adapter.
+- CLI tests isolate the environment with `t.Setenv("HOME", …)` and `t.Chdir`.
+- Run everything before pushing: `go vet ./... && gofmt -l . && go test ./...`.
+
+## Migrations
+
+Each entry of `internal/storage/migrations.migrations` is a `Version` plus an
+ordered list of SQL statements executed in one transaction. To evolve the schema:
+
+1. append a new `migration` with the next version number,
+2. write plain SQLite DDL (no `IF NOT EXISTS` needed inside a version),
+3. extend `storage_test.go` with a test covering the new tables or columns.
+
+## Releasing (outline)
+
+`make build` stamps `Version`, `Commit` and `BuildDate` through `-ldflags` on
+`internal/app`. Tags drive releases; CI (`.github/workflows/ci.yml`) builds,
+vets and tests on every push and pull request.

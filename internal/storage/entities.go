@@ -1,0 +1,104 @@
+package storage
+
+// Project is a software project driven by Obelix, identified by its root
+// path on disk.
+type Project struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	RootPath    string `json:"root_path"`
+	Description string `json:"description"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+// AgentRecord is a detected or configured external agent, kept for
+// traceability of which tool executed what.
+type AgentRecord struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Provider        string `json:"provider"`
+	Executable      string `json:"executable"`
+	Arguments       string `json:"arguments"` // JSON array of fixed arguments
+	DetectedVersion string `json:"detected_version"`
+	Status          string `json:"status"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+// Workflow is a workflow definition attached to a project.
+type Workflow struct {
+	ID         string `json:"id"`
+	ProjectID  string `json:"project_id"`
+	Name       string `json:"name"`
+	Definition string `json:"definition"` // JSON workflow definition
+	CreatedAt  string `json:"created_at"`
+}
+
+// WorkflowRun is one execution of a workflow, tracking its current state.
+type WorkflowRun struct {
+	ID           string `json:"id"`
+	WorkflowID   string `json:"workflow_id"`
+	ProjectID    string `json:"project_id"`
+	CurrentState string `json:"current_state"`
+	Status       string `json:"status"` // running | suspended | completed | failed
+	StartedAt    string `json:"started_at"`
+	UpdatedAt    string `json:"updated_at"`
+}
+
+// Task is a unit of work inside a workflow run.
+type Task struct {
+	ID           string `json:"id"`
+	RunID        string `json:"run_id"`
+	Step         string `json:"step"`
+	DepartmentID string `json:"department_id"`
+	SkillRef     string `json:"skill_ref"`
+	AgentID      string `json:"agent_id"`
+	Title        string `json:"title"`
+	Status       string `json:"status"` // pending | in_progress | done | blocked | failed
+	OutputRef    string `json:"output_ref"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
+}
+
+// Approval is a recorded human decision. Sensitive categories always go
+// through the pending state; the decision trail is append-only in spirit:
+// once decided, an approval cannot be re-decided.
+type Approval struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	RunID     string `json:"run_id"`
+	Kind      string `json:"kind"` // architecture | scope_changes | deployment | publishing | destructive_operations | ...
+	Subject   string `json:"subject"`
+	Reason    string `json:"reason"`
+	Status    string `json:"status"` // pending | approved | rejected | auto
+	DecidedBy string `json:"decided_by"`
+	DecidedAt string `json:"decided_at"`
+	Note      string `json:"note"`
+	CreatedAt string `json:"created_at"`
+}
+
+// Artifact references a file produced during a workflow. The file content
+// lives on disk inside the project; only metadata is stored here.
+type Artifact struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	RunID     string `json:"run_id"`
+	TaskID    string `json:"task_id"`
+	Kind      string `json:"kind"`
+	Path      string `json:"path"` // path relative to the project root
+	SHA256    string `json:"sha256"`
+	SizeBytes int64  `json:"size_bytes"`
+	CreatedAt string `json:"created_at"`
+}
+
+// Event is an append-only record of a significant operation. The event log
+// allows reconstructing the history of a project.
+type Event struct {
+	ID         int64  `json:"id"`
+	OccurredAt string `json:"occurred_at"`
+	ProjectID  string `json:"project_id"`
+	Actor      string `json:"actor"` // obelix | agent:<name> | human:<name> | policy
+	Kind       string `json:"kind"`
+	Subject    string `json:"subject"`
+	Payload    string `json:"payload"` // JSON object
+}

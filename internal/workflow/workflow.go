@@ -1,0 +1,313 @@
+// Package workflow implements the workflow engine foundations: an
+// explicit, linear state machine over the product lifecycle. An agent
+// claiming completion is never enough: a step can only advance once its
+// exit criteria have recorded evidence and any required approval is in.
+package workflow
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+// State is one explicit workflow state.
+type State string
+
+const (
+	StateDiscovery        State = "discovery"
+	StateSpecification    State = "specification"
+	StateDesign           State = "design"
+	StateArchitecture     State = "architecture"
+	StateDevelopment      State = "development"
+	StateQualityAssurance State = "quality_assurance"
+	StateSecurityReview   State = "security_review"
+	StateDelivery         State = "delivery"
+	StateRetrospective    State = "retrospective"
+	StateCompleted        State = "completed"
+)
+
+// Run status values.
+const (
+	StatusRunning   = "running"
+	StatusSuspended = "suspended"
+	StatusCompleted = "completed"
+)
+
+var (
+	// ErrTransition is returned when a transition is not allowed.
+	ErrTransition = errors.New("transition not allowed")
+	// ErrApprovalRequired is returned when advancing a step that requires
+	// a human approval which has not been recorded yet.
+	ErrApprovalRequired = errors.New("human approval required before advancing")
+	// ErrEvidenceRequired is returned when a step's exit criteria have
+	// not been satisfied with recorded evidence.
+	ErrEvidenceRequired = errors.New("exit criteria not satisfied")
+	// ErrSuspended is returned when the run is suspended.
+	ErrSuspended = errors.New("workflow run is suspended")
+)
+
+// Step is one stage of a workflow definition.
+type Step struct {
+	State           State    `json:"state"`
+	Department      string   `json:"department"`       // department ID
+	Skill           string   `json:"skill,omitempty"`  // suggested gstack skill name
+	RequireApproval bool     `json:"require_approval"` // human approval gate
+	ExitCriteria    []string `json:"exit_criteria"`    // one evidence entry per criterion
+}
+
+// Definition describes the workflow: its ordered steps.
+type Definition struct {
+	Name  string `json:"name"`
+	Steps []Step `json:"steps"`
+}
+
+// Standard returns the canonical Obelix lifecycle:
+// Discovery → Specification → Design → Architecture → Development →
+// Quality Assurance → Security Review → Delivery → Retrospective.
+func Standard() Definition {
+	return Definition{
+		Name: "standard",
+		Steps: []Step{
+			{
+				State:        StateDiscovery,
+				Department:   "executive",
+				Skill:        "office-hours",
+				ExitCriteria: []string{"opportunity brief captured", "idea challenged and validated"},
+			},
+			{
+				State:        StateSpecification,
+				Department:   "product",
+				Skill:        "spec",
+				ExitCriteria: []string{"specification written", "acceptance criteria defined"},
+			},
+			{
+				State:        StateDesign,
+				Department:   "design",
+				Skill:        "design-consultation",
+				ExitCriteria: []string{"design direction approved"},
+			},
+			{
+				State:           StateArchitecture,
+				Department:      "engineering",
+				Skill:           "plan-eng-review",
+				RequireApproval: true,
+				ExitCriteria:    []string{"architecture documented and validated"},
+			},
+			{
+				State:        StateDevelopment,
+				Department:   "engineering",
+				ExitCriteria: []string{"planned work merged", "tests pass"},
+			},
+			{
+				State:        StateQualityAssurance,
+				Department:   "quality",
+				Skill:        "qa",
+				ExitCriteria: []string{"qa report produced", "known issues triaged"},
+			},
+			{
+				State:        StateSecurityReview,
+				Department:   "quality",
+				Skill:        "cso",
+				ExitCriteria: []string{"security review passed"},
+			},
+			{
+				State:           StateDelivery,
+				Department:      "operations",
+				Skill:           "ship",
+				RequireApproval: true,
+				ExitCriteria:    []string{"release prepared", "deployment approved"},
+			},
+			{
+				State:        StateRetrospective,
+				Department:   "operations",
+				Skill:        "retro",
+				ExitCriteria: []string{"retrospective recorded"},
+			},
+		},
+	}
+}
+
+// Transition records one executed state change.
+type Transition struct {
+	From State     `json:"from"`
+	To   State     `json:"to"`
+	At   time.Time `json:"at"`
+	Note string    `json:"note,omitempty"`
+}
+
+// Run is a workflow execution driven by the explicit state machine.
+type Run struct {
+	ID        string     `json:"id"`
+	Def       Definition `json:"definition"`
+	Current   State      `json:"current"`
+	Status    string     `json:"status"`
+	CreatedAt time.Time  `json:"created_at"`
+
+	suspendedFrom State
+	approved      map[State]bool
+	evidence      map[State][]string
+	history       []Transition
+}
+
+// NewRun starts a run at the first step of the definition.
+func NewRun(id string, def Definition, now time.Time) (*Run, error) {
+	if len(def.Steps) == 0 {
+		return nil, fmt.Errorf("workflow %q has no steps", def.Name)
+	}
+	seen := map[State]bool{}
+	for _, s := range def.Steps {
+		if s.State == "" || s.State == StateCompleted {
+			return nil, fmt.Errorf("workflow %q has invalid state %q", def.Name, s.State)
+		}
+		if seen[s.State] {
+			return nil, fmt.Errorf("workflow %q repeats state %q", def.Name, s.State)
+		}
+		seen[s.State] = true
+	}
+	return &Run{
+		ID:        id,
+		Def:       def,
+		Current:   def.Steps[0].State,
+		Status:    StatusRunning,
+		CreatedAt: now,
+		approved:  map[State]bool{},
+		evidence:  map[State][]string{},
+	}, nil
+}
+
+// Steps returns the definition steps.
+func (r *Run) Steps() []Step { return r.Def.Steps }
+
+// StepAt returns the step matching a state.
+func (r *Run) StepAt(s State) (Step, bool) {
+	for _, st := range r.Def.Steps {
+		if st.State == s {
+			return st, true
+		}
+	}
+	return Step{}, false
+}
+
+// History returns the transitions executed so far.
+func (r *Run) History() []Transition { return append([]Transition(nil), r.history...) }
+
+// Evidence returns the recorded evidence for a state.
+func (r *Run) Evidence(s State) []string { return append([]string(nil), r.evidence[s]...) }
+
+// IsApproved reports whether the human approval for a state is recorded.
+func (r *Run) IsApproved(s State) bool { return r.approved[s] }
+
+// CanAdvance validates the preconditions for advancing the current step
+// and reports the first unmet one.
+func (r *Run) CanAdvance() error {
+	switch r.Status {
+	case StatusCompleted:
+		return fmt.Errorf("%w: run already completed", ErrTransition)
+	case StatusSuspended:
+		return ErrSuspended
+	}
+	step, ok := r.StepAt(r.Current)
+	if !ok {
+		return fmt.Errorf("%w: unknown current state %q", ErrTransition, r.Current)
+	}
+	if step.RequireApproval && !r.approved[r.Current] {
+		return fmt.Errorf("%w: step %q requires approval", ErrApprovalRequired, r.Current)
+	}
+	if needed := len(step.ExitCriteria); needed > 0 && len(r.evidence[r.Current]) < needed {
+		return fmt.Errorf("%w: step %q needs %d evidence entries, have %d",
+			ErrEvidenceRequired, r.Current, needed, len(r.evidence[r.Current]))
+	}
+	return nil
+}
+
+// Advance moves the run to the next state and records the transition.
+// Reaching the last step completes the run. Preconditions are enforced:
+// no suspension, approvals in, exit criteria evidenced.
+func (r *Run) Advance(now time.Time) (Transition, error) {
+	if err := r.CanAdvance(); err != nil {
+		return Transition{}, err
+	}
+	var to State
+	if i := r.indexOf(r.Current); i+1 < len(r.Def.Steps) {
+		to = r.Def.Steps[i+1].State
+	} else {
+		to = StateCompleted
+	}
+	t := Transition{From: r.Current, To: to, At: now}
+	r.history = append(r.history, t)
+	if to == StateCompleted {
+		r.Status = StatusCompleted
+	}
+	r.Current = to
+	r.approved[to] = false
+	delete(r.evidence, r.Current)
+	return t, nil
+}
+
+// RecordEvidence attaches exit-criteria evidence to a state. One entry per
+// criterion is required; the actual verification of that evidence is the
+// responsibility of a later quality gate, never of the claiming agent.
+func (r *Run) RecordEvidence(s State, evidence []string) error {
+	if r.Status == StatusCompleted {
+		return fmt.Errorf("%w: run already completed", ErrTransition)
+	}
+	step, ok := r.StepAt(s)
+	if !ok {
+		return fmt.Errorf("%w: unknown step %q", ErrTransition, s)
+	}
+	if needed := len(step.ExitCriteria); len(evidence) < needed {
+		return fmt.Errorf("%w: step %q needs %d evidence entries, got %d",
+			ErrEvidenceRequired, s, needed, len(evidence))
+	}
+	for i, e := range evidence {
+		if len(e) > 200 {
+			evidence[i] = e[:200]
+		}
+	}
+	r.evidence[s] = append([]string(nil), evidence...)
+	return nil
+}
+
+// MarkApproved records the human approval for the current step.
+func (r *Run) MarkApproved() error {
+	step, ok := r.StepAt(r.Current)
+	if !ok {
+		return fmt.Errorf("%w: unknown current state %q", ErrTransition, r.Current)
+	}
+	if r.Status != StatusRunning {
+		return fmt.Errorf("%w: cannot approve while status is %q", ErrTransition, r.Status)
+	}
+	r.approved[r.Current] = true
+	_ = step
+	return nil
+}
+
+// Suspend pauses the run, remembering the active step.
+func (r *Run) Suspend(reason string, now time.Time) error {
+	if r.Status != StatusRunning {
+		return fmt.Errorf("%w: cannot suspend a %q run", ErrTransition, r.Status)
+	}
+	r.suspendedFrom = r.Current
+	r.Status = StatusSuspended
+	r.history = append(r.history, Transition{From: r.Current, To: State("suspended"), At: now, Note: reason})
+	return nil
+}
+
+// Resume reactivates a suspended run at its remembered step.
+func (r *Run) Resume(now time.Time) error {
+	if r.Status != StatusSuspended {
+		return fmt.Errorf("%w: cannot resume a %q run", ErrTransition, r.Status)
+	}
+	r.history = append(r.history, Transition{From: State("suspended"), To: r.suspendedFrom, At: now, Note: "resumed"})
+	r.Status = StatusRunning
+	return nil
+}
+
+func (r *Run) indexOf(s State) int {
+	for i, st := range r.Def.Steps {
+		if st.State == s {
+			return i
+		}
+	}
+	return -1
+}

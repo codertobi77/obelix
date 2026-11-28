@@ -1,0 +1,35 @@
+app:
+  name: obelix
+  version: 0.1.0
+
+workspace:
+  path: ~/.obelix
+
+agent:
+  provider: generic
+  executable: ""
+  arguments: []
+  timeout: 1800
+
+gstack:
+  enabled: true
+  path: ""
+  auto_discover: true
+
+storage:
+  driver: sqlite
+  path: ~/.obelix/data/obelix.db
+
+execution:
+  mode: hybrid
+  max_parallel_tasks: 1
+  require_approval_for:
+    - architecture
+    - scope_changes
+    - deployment
+    - publishing
+    - destructive_operations
+
+ui:
+  mode: auto
+  theme: dark

@@ -1,0 +1,212 @@
+// Package config defines the Obelix configuration model: structures,
+// built-in defaults, layered loading (defaults <- global <- project),
+// validation and secret redaction.
+package config
+
+import (
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"strings"
+
+	"github.com/obelix-agency/obelix/internal/core"
+)
+
+// Config is the effective Obelix configuration.
+type Config struct {
+	App       App       `yaml:"app"       json:"app"`
+	Workspace Workspace `yaml:"workspace" json:"workspace"`
+	Agent     Agent     `yaml:"agent"     json:"agent"`
+	Gstack    Gstack    `yaml:"gstack"    json:"gstack"`
+	Storage   Storage   `yaml:"storage"   json:"storage"`
+	Execution Execution `yaml:"execution" json:"execution"`
+	UI        UI        `yaml:"ui"         json:"ui"`
+}
+
+// App holds identity metadata for the application.
+type App struct {
+	Name    string `yaml:"name"    json:"name"`
+	Version string `yaml:"version" json:"version"`
+}
+
+// Workspace locates the global Obelix workspace directory.
+type Workspace struct {
+	Path string `yaml:"path" json:"path"`
+}
+
+// Agent configures the external programming agent used by Obelix.
+// v0.1 ships a single provider: "generic", driven by an executable and
+// fixed arguments. The instruction is transmitted on stdin unless one of
+// the arguments contains the "{instruction}" placeholder.
+type Agent struct {
+	Provider   string   `yaml:"provider"   json:"provider"`
+	Executable string   `yaml:"executable" json:"executable"`
+	Arguments  []string `yaml:"arguments"  json:"arguments"`
+	Timeout    int      `yaml:"timeout"    json:"timeout"` // seconds
+}
+
+// Gstack configures the gstack dependency. Path, when set, takes priority
+// over automatic discovery.
+type Gstack struct {
+	Enabled      bool   `yaml:"enabled"        json:"enabled"`
+	Path         string `yaml:"path"          json:"path"`
+	AutoDiscover bool   `yaml:"auto_discover" json:"auto_discover"`
+}
+
+// Storage configures persistence.
+type Storage struct {
+	Driver string `yaml:"driver" json:"driver"`
+	Path   string `yaml:"path"   json:"path"`
+}
+
+// Execution configures autonomy and concurrency policy.
+type Execution struct {
+	Mode               string   `yaml:"mode"                 json:"mode"`
+	MaxParallelTasks   int      `yaml:"max_parallel_tasks"   json:"max_parallel_tasks"`
+	RequireApprovalFor []string `yaml:"require_approval_for"  json:"require_approval_for"`
+}
+
+// UI configures the interface behavior.
+type UI struct {
+	Mode  string `yaml:"mode"  json:"mode"`
+	Theme string `yaml:"theme" json:"theme"`
+}
+
+// Default returns the built-in default configuration. It mirrors
+// configs/default.yaml, which is the file written by `obelix init`.
+func Default() *Config {
+	return &Config{
+		App:       App{Name: "obelix", Version: "0.1.0"},
+		Workspace: Workspace{Path: "~/.obelix"},
+		Agent:     Agent{Provider: "generic", Timeout: 1800},
+		Gstack:    Gstack{Enabled: true, AutoDiscover: true},
+		Storage:   Storage{Driver: "sqlite", Path: "~/.obelix/data/obelix.db"},
+		Execution: Execution{
+			Mode:               "hybrid",
+			MaxParallelTasks:   1,
+			RequireApprovalFor: []string{"architecture", "scope_changes", "deployment", "publishing", "destructive_operations"},
+		},
+		UI: UI{Mode: "auto", Theme: "dark"},
+	}
+}
+
+// Validate checks all invariants and reports every violation at once.
+func (c *Config) Validate() error {
+	var errs []string
+	if c.App.Name == "" {
+		errs = append(errs, "app.name must not be empty")
+	}
+	if c.Workspace.Path == "" {
+		errs = append(errs, "workspace.path must not be empty")
+	}
+	if c.Agent.Provider == "" {
+		errs = append(errs, "agent.provider must not be empty")
+	}
+	if c.Agent.Timeout <= 0 {
+		errs = append(errs, fmt.Sprintf("agent.timeout must be > 0 (got %d)", c.Agent.Timeout))
+	}
+	if c.Storage.Driver != "sqlite" {
+		errs = append(errs, fmt.Sprintf("storage.driver must be %q (got %q)", "sqlite", c.Storage.Driver))
+	}
+	if c.Storage.Path == "" {
+		errs = append(errs, "storage.path must not be empty")
+	}
+	switch c.Execution.Mode {
+	case "autonomous", "hybrid", "manual":
+	default:
+		errs = append(errs, fmt.Sprintf("execution.mode must be one of autonomous, hybrid, manual (got %q)", c.Execution.Mode))
+	}
+	if c.Execution.MaxParallelTasks < 1 {
+		errs = append(errs, fmt.Sprintf("execution.max_parallel_tasks must be >= 1 (got %d)", c.Execution.MaxParallelTasks))
+	}
+	if len(c.Execution.RequireApprovalFor) == 0 {
+		errs = append(errs, "execution.require_approval_for must list at least one protected category")
+	}
+	for _, cat := range c.Execution.RequireApprovalFor {
+		if !core.IsApprovalCategory(cat) {
+			errs = append(errs, fmt.Sprintf("execution.require_approval_for: unknown category %q (known categories: %s)",
+				cat, strings.Join(core.ApprovalCategories, ", ")))
+		}
+	}
+	switch c.UI.Mode {
+	case "auto", "cli", "tui":
+	default:
+		errs = append(errs, fmt.Sprintf("ui.mode must be one of auto, cli, tui (got %q)", c.UI.Mode))
+	}
+	switch c.UI.Theme {
+	case "dark", "light":
+	default:
+		errs = append(errs, fmt.Sprintf("ui.theme must be one of dark, light (got %q)", c.UI.Theme))
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid configuration:\n  - %s", strings.Join(errs, "\n  - "))
+	}
+	return nil
+}
+
+// ExpandPath resolves a leading "~" relative to home and cleans the result.
+func ExpandPath(p, home string) string {
+	switch {
+	case p == "":
+		return p
+	case p == "~":
+		return home
+	case strings.HasPrefix(p, "~/"):
+		return filepath.Join(home, strings.TrimPrefix(p, "~/"))
+	default:
+		return filepath.Clean(p)
+	}
+}
+
+// ExpandHome resolves "~" in every path field relative to home.
+func (c *Config) ExpandHome(home string) {
+	c.Workspace.Path = ExpandPath(c.Workspace.Path, home)
+	c.Storage.Path = ExpandPath(c.Storage.Path, home)
+	c.Gstack.Path = ExpandPath(c.Gstack.Path, home)
+}
+
+// secretFragments lists substrings that mark a configuration key as
+// sensitive. v0.1 has no secret-bearing fields; the fragments are enforced
+// by contract so future fields are redacted automatically.
+var secretFragments = []string{"key", "secret", "token", "password", "credential"}
+
+// Redacted returns a copy of the configuration safe for display and
+// logging: string fields whose YAML key matches a secret fragment are
+// replaced with "***".
+func (c *Config) Redacted() *Config {
+	cp := *c
+	redactStruct(reflect.ValueOf(&cp).Elem())
+	return &cp
+}
+
+func redactStruct(v reflect.Value) {
+	if v.Kind() != reflect.Struct {
+		return
+	}
+	for i := 0; i < v.NumField(); i++ {
+		field := v.Type().Field(i)
+		fv := v.Field(i)
+		switch fv.Kind() {
+		case reflect.Struct:
+			redactStruct(fv)
+		case reflect.String:
+			if isSecretKey(field.Tag.Get("yaml")) {
+				fv.SetString("***")
+			}
+		}
+	}
+}
+
+func isSecretKey(tag string) bool {
+	name := tag
+	if i := strings.Index(name, ","); i >= 0 {
+		name = name[:i]
+	}
+	name = strings.ToLower(name)
+	for _, frag := range secretFragments {
+		if strings.Contains(name, frag) {
+			return true
+		}
+	}
+	return false
+}

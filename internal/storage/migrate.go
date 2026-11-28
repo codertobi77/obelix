@@ -1,0 +1,196 @@
+package storage
+
+import (
+	"database/sql"
+	"fmt"
+	"time"
+)
+
+// migration is a single schema version, expressed as an ordered list of
+// SQL statements applied inside one transaction.
+type migration struct {
+	Version int
+	Stmts   []string
+}
+
+// migrations lists all schema versions in order. Never edit an applied
+// migration; append a new one instead.
+var migrations = []migration{
+	{
+		Version: 1,
+		Stmts: []string{
+			`CREATE TABLE projects (
+				id          TEXT PRIMARY KEY,
+				name        TEXT NOT NULL,
+				root_path   TEXT NOT NULL UNIQUE,
+				description TEXT NOT NULL DEFAULT '',
+				created_at  TEXT NOT NULL,
+				updated_at  TEXT NOT NULL
+			)`,
+			`CREATE TABLE agents (
+				id               TEXT PRIMARY KEY,
+				name             TEXT NOT NULL UNIQUE,
+				provider         TEXT NOT NULL,
+				executable       TEXT NOT NULL,
+				arguments         TEXT NOT NULL DEFAULT '[]',
+				detected_version TEXT NOT NULL DEFAULT '',
+				status           TEXT NOT NULL DEFAULT 'unknown',
+				created_at       TEXT NOT NULL,
+				updated_at       TEXT NOT NULL
+			)`,
+			`CREATE TABLE workflows (
+				id         TEXT PRIMARY KEY,
+				project_id TEXT NOT NULL REFERENCES projects(id),
+				name       TEXT NOT NULL,
+				definition TEXT NOT NULL DEFAULT '{}',
+				created_at TEXT NOT NULL
+			)`,
+			`CREATE TABLE workflow_runs (
+				id           TEXT PRIMARY KEY,
+				workflow_id  TEXT NOT NULL REFERENCES workflows(id),
+				project_id   TEXT NOT NULL REFERENCES projects(id),
+				current_state TEXT NOT NULL,
+				status       TEXT NOT NULL,
+				started_at   TEXT NOT NULL,
+				updated_at   TEXT NOT NULL
+			)`,
+			`CREATE TABLE tasks (
+				id            TEXT PRIMARY KEY,
+				run_id        TEXT NOT NULL REFERENCES workflow_runs(id),
+				step          TEXT NOT NULL,
+				department_id TEXT NOT NULL DEFAULT '',
+				skill_ref     TEXT NOT NULL DEFAULT '',
+				agent_id      TEXT NOT NULL DEFAULT '',
+				title         TEXT NOT NULL,
+				status        TEXT NOT NULL,
+				output_ref    TEXT NOT NULL DEFAULT '',
+				created_at    TEXT NOT NULL,
+				updated_at    TEXT NOT NULL
+			)`,
+			`CREATE TABLE approvals (
+				id         TEXT PRIMARY KEY,
+				project_id TEXT NOT NULL DEFAULT '',
+				run_id     TEXT NOT NULL DEFAULT '',
+				kind       TEXT NOT NULL,
+				subject    TEXT NOT NULL,
+				reason     TEXT NOT NULL DEFAULT '',
+				status     TEXT NOT NULL,
+				decided_by TEXT NOT NULL DEFAULT '',
+				decided_at TEXT NOT NULL DEFAULT '',
+				note       TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL
+			)`,
+			`CREATE TABLE artifacts (
+				id         TEXT PRIMARY KEY,
+				project_id TEXT NOT NULL REFERENCES projects(id),
+				run_id     TEXT NOT NULL DEFAULT '',
+				task_id    TEXT NOT NULL DEFAULT '',
+				kind       TEXT NOT NULL,
+				path       TEXT NOT NULL,
+				sha256     TEXT NOT NULL,
+				size_bytes INTEGER NOT NULL,
+				created_at TEXT NOT NULL
+			)`,
+			`CREATE TABLE events (
+				id          INTEGER PRIMARY KEY AUTOINCREMENT,
+				occurred_at TEXT NOT NULL,
+				project_id TEXT NOT NULL DEFAULT '',
+				actor      TEXT NOT NULL,
+				kind       TEXT NOT NULL,
+				subject    TEXT NOT NULL,
+				payload    TEXT NOT NULL DEFAULT '{}'
+			)`,
+			`CREATE INDEX idx_workflows_project ON workflows(project_id)`,
+			`CREATE INDEX idx_runs_project ON workflow_runs(project_id)`,
+			`CREATE INDEX idx_tasks_run ON tasks(run_id)`,
+			`CREATE INDEX idx_approvals_project ON approvals(project_id)`,
+			`CREATE INDEX idx_artifacts_project ON artifacts(project_id)`,
+			`CREATE INDEX idx_events_project ON events(project_id)`,
+		},
+	},
+	{
+		// Version 2 adds a maintained counter for the append-only event
+		// log so status reads never scan the whole table.
+		Version: 2,
+		Stmts: []string{
+			`CREATE TABLE stats (
+				key   TEXT PRIMARY KEY,
+				value INTEGER NOT NULL DEFAULT 0
+			)`,
+			`INSERT INTO stats (key, value) SELECT 'events', COUNT(*) FROM events`,
+			`CREATE TRIGGER events_count_insert AFTER INSERT ON events
+			 BEGIN
+				 UPDATE stats SET value = value + 1 WHERE key = 'events';
+			 END`,
+		},
+	},
+}
+
+// Migrate applies all pending migrations in order, each inside a
+// transaction. It is idempotent: already-applied versions are skipped. A
+// database written by a newer binary is rejected with a clear error
+// instead of failing later with opaque schema mismatches.
+func (s *Store) Migrate() error {
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version    INTEGER PRIMARY KEY,
+		applied_at TEXT NOT NULL
+	)`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+	var current sql.NullInt64
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&current); err == nil && current.Valid && current.Int64 > int64(len(migrations)) {
+		return fmt.Errorf("database schema v%d was written by a newer obelix (this binary supports up to v%d); upgrade obelix to continue", current.Int64, len(migrations))
+	}
+	for _, m := range migrations {
+		applied, err := s.versionApplied(m.Version)
+		if err != nil {
+			return err
+		}
+		if applied {
+			continue
+		}
+		if err := s.applyMigration(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) versionApplied(version int) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, version).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("read schema_migrations: %w", err)
+	}
+	return n > 0, nil
+}
+
+func (s *Store) applyMigration(m migration) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, stmt := range m.Stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: %w", m.Version, err)
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, m.Version, now); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("migration %d: %w", m.Version, err)
+	}
+	return tx.Commit()
+}
+
+// CurrentVersion returns the highest applied schema version, or 0 when no
+// migration has run yet.
+func (s *Store) CurrentVersion() (int, error) {
+	var v sql.NullInt64
+	err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v)
+	if err != nil {
+		return 0, fmt.Errorf("read schema version: %w", err)
+	}
+	return int(v.Int64), nil
+}

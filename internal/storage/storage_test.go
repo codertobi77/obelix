@@ -1,0 +1,267 @@
+package storage
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func openTestStore(t *testing.T) (*Store, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "data", "obelix.db")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir data dir: %v", err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if err := s.Migrate(); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	return s, path
+}
+
+func TestOpenMissingDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "does-not-exist", "obelix.db")
+	_, err := Open(path)
+	if err == nil {
+		t.Fatal("expected error when parent directory is missing")
+	}
+	if !strings.Contains(err.Error(), "obelix init") {
+		t.Errorf("error should hint at `obelix init`, got: %v", err)
+	}
+}
+
+func TestMigrateFreshAndIdempotent(t *testing.T) {
+	s, path := openTestStore(t)
+	v, err := s.CurrentVersion()
+	if err != nil {
+		t.Fatalf("CurrentVersion: %v", err)
+	}
+	if v != len(migrations) {
+		t.Errorf("schema version = %d, want %d", v, len(migrations))
+	}
+	if err := s.Migrate(); err != nil {
+		t.Errorf("Migrate must be idempotent, got: %v", err)
+	}
+	s.Close()
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	v2, err := s2.CurrentVersion()
+	if err != nil {
+		t.Fatalf("CurrentVersion after reopen: %v", err)
+	}
+	if v2 != v {
+		t.Errorf("schema version after reopen = %d, want %d", v2, v)
+	}
+	if err := s2.Migrate(); err != nil {
+		t.Errorf("Migrate on already-migrated db must be a no-op, got: %v", err)
+	}
+}
+
+func TestMigrateRejectsNewerSchema(t *testing.T) {
+	s, _ := openTestStore(t)
+	if _, err := s.db.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (999, 'future')`); err != nil {
+		t.Fatal(err)
+	}
+	err := s.Migrate()
+	if err == nil {
+		t.Fatal("a database written by a newer binary must be rejected")
+	}
+	if !strings.Contains(err.Error(), "newer obelix") {
+		t.Errorf("error should explain the version mismatch, got: %v", err)
+	}
+}
+
+func TestEventCounterMatchesAppends(t *testing.T) {
+	s, _ := openTestStore(t)
+	for _, kind := range []string{"a", "b", "c"} {
+		if _, err := s.AppendEvent(Event{OccurredAt: "t", ProjectID: "", Actor: "obelix", Kind: kind, Subject: "s"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, _ := s.CountEvents(); n != 3 {
+		t.Errorf("maintained counter = %d, want 3", n)
+	}
+}
+
+func TestProjectCRUD(t *testing.T) {
+	s, _ := openTestStore(t)
+	p := Project{ID: "prj_1", Name: "alpha", RootPath: "/tmp/alpha", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if err := s.CreateProject(p); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if err := s.CreateProject(p); err == nil {
+		t.Error("duplicate root_path must fail (unique constraint)")
+	}
+	got, err := s.GetProjectByPath("/tmp/alpha")
+	if err != nil {
+		t.Fatalf("GetProjectByPath: %v", err)
+	}
+	if got.ID != "prj_1" || got.Name != "alpha" {
+		t.Errorf("project = %+v", got)
+	}
+	if _, err := s.GetProjectByPath("/tmp/missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing project should return ErrNotFound, got: %v", err)
+	}
+	if err := s.TouchProject("prj_1", "2026-01-02T00:00:00Z"); err != nil {
+		t.Errorf("TouchProject: %v", err)
+	}
+	if err := s.TouchProject("prj_nope", "2026-01-02T00:00:00Z"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("touching missing project should return ErrNotFound, got: %v", err)
+	}
+	list, err := s.ListProjects()
+	if err != nil || len(list) != 1 {
+		t.Errorf("ListProjects = %v, %v", list, err)
+	}
+	if n, _ := s.CountProjects(); n != 1 {
+		t.Errorf("CountProjects = %d, want 1", n)
+	}
+}
+
+func TestEventAppendList(t *testing.T) {
+	s, _ := openTestStore(t)
+	for i, kind := range []string{"a", "b", "c"} {
+		if _, err := s.AppendEvent(Event{OccurredAt: "t", ProjectID: "prj_1", Actor: "obelix", Kind: kind, Subject: "s"}); err != nil {
+			t.Fatalf("AppendEvent %d: %v", i, err)
+		}
+	}
+	events, err := s.ListEvents("prj_1", 2)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("got %d events, want 2 (limit)", len(events))
+	}
+	if events[0].Kind != "c" || events[1].Kind != "b" {
+		t.Errorf("events must be newest first, got %s, %s", events[0].Kind, events[1].Kind)
+	}
+	if events[0].ID == events[1].ID {
+		t.Error("events must have distinct IDs")
+	}
+	if n, _ := s.CountEvents(); n != 3 {
+		t.Errorf("CountEvents = %d, want 3", n)
+	}
+	other, err := s.ListEvents("prj_other", 0)
+	if err != nil || len(other) != 0 {
+		t.Errorf("events for other project = %v, %v", other, err)
+	}
+}
+
+func TestApprovalLifecycle(t *testing.T) {
+	s, _ := openTestStore(t)
+	if err := s.CreateProject(Project{ID: "prj_1", Name: "alpha", RootPath: "/tmp/alpha", CreatedAt: "t", UpdatedAt: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	a := Approval{ID: "apr_1", ProjectID: "prj_1", Kind: "deployment", Subject: "push to prod", Status: "pending", CreatedAt: "t"}
+	if err := s.CreateApproval(a); err != nil {
+		t.Fatalf("CreateApproval: %v", err)
+	}
+	if err := s.UpdateApprovalDecision("apr_1", "approved", "human:tobi", "t2", "ship it"); err != nil {
+		t.Fatalf("UpdateApprovalDecision: %v", err)
+	}
+	got, err := s.GetApproval("apr_1")
+	if err != nil {
+		t.Fatalf("GetApproval: %v", err)
+	}
+	if got.Status != "approved" || got.DecidedBy != "human:tobi" || got.Note != "ship it" {
+		t.Errorf("approval = %+v", got)
+	}
+	err = s.UpdateApprovalDecision("apr_1", "rejected", "human:tobi", "t3", "")
+	if err == nil {
+		t.Error("deciding an already-decided approval must fail")
+	}
+	if _, err := s.GetApproval("apr_missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing approval should return ErrNotFound, got: %v", err)
+	}
+	list, err := s.ListApprovals("prj_1")
+	if err != nil || len(list) != 1 {
+		t.Errorf("ListApprovals = %v, %v", list, err)
+	}
+}
+
+func TestWorkflowRunAndTask(t *testing.T) {
+	s, _ := openTestStore(t)
+	p := Project{ID: "prj_1", Name: "alpha", RootPath: "/tmp/alpha", CreatedAt: "t", UpdatedAt: "t"}
+	if err := s.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	w := Workflow{ID: "wfl_1", ProjectID: "prj_1", Name: "standard", CreatedAt: "t"}
+	if err := s.CreateWorkflow(w); err != nil {
+		t.Fatal(err)
+	}
+	r := WorkflowRun{ID: "run_1", WorkflowID: "wfl_1", ProjectID: "prj_1", CurrentState: "discovery", Status: "running", StartedAt: "t", UpdatedAt: "t"}
+	if err := s.CreateRun(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateRun("run_1", "specification", "running", "t2"); err != nil {
+		t.Fatalf("UpdateRun: %v", err)
+	}
+	got, err := s.GetRun("run_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CurrentState != "specification" {
+		t.Errorf("current_state = %q", got.CurrentState)
+	}
+	task := Task{ID: "tsk_1", RunID: "run_1", Step: "discovery", Title: "Challenge the idea", Status: "pending", CreatedAt: "t", UpdatedAt: "t"}
+	if err := s.CreateTask(task); err != nil {
+		t.Fatal(err)
+	}
+	task.Status = "done"
+	task.OutputRef = ".obelix/artifacts/discovery/brief.md"
+	if err := s.UpdateTask(task); err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	tasks, err := s.ListTasks("run_1")
+	if err != nil || len(tasks) != 1 || tasks[0].Status != "done" {
+		t.Errorf("ListTasks = %v, %v", tasks, err)
+	}
+	if n, _ := s.CountRuns(); n != 1 {
+		t.Errorf("CountRuns = %d, want 1", n)
+	}
+	ws, err := s.ListWorkflows("prj_1")
+	if err != nil || len(ws) != 1 {
+		t.Errorf("ListWorkflows = %v, %v", ws, err)
+	}
+}
+
+func TestArtifactAndAgent(t *testing.T) {
+	s, _ := openTestStore(t)
+	p := Project{ID: "prj_1", Name: "alpha", RootPath: "/tmp/alpha", CreatedAt: "t", UpdatedAt: "t"}
+	if err := s.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	a := Artifact{ID: "art_1", ProjectID: "prj_1", Kind: "brief", Path: ".obelix/artifacts/discovery/brief.md", SHA256: "abc", SizeBytes: 42, CreatedAt: "t"}
+	if err := s.CreateArtifact(a); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListArtifacts("prj_1")
+	if err != nil || len(list) != 1 || list[0].SizeBytes != 42 {
+		t.Errorf("ListArtifacts = %v, %v", list, err)
+	}
+	ag := AgentRecord{ID: "agt_1", Name: "generic", Provider: "generic", Executable: "cat", Arguments: "[]", Status: "ok", CreatedAt: "t", UpdatedAt: "t"}
+	if err := s.UpsertAgent(ag); err != nil {
+		t.Fatal(err)
+	}
+	ag.DetectedVersion = "1.2.3"
+	ag.UpdatedAt = "t2"
+	if err := s.UpsertAgent(ag); err != nil {
+		t.Fatalf("UpsertAgent (update): %v", err)
+	}
+	agents, err := s.ListAgents()
+	if err != nil || len(agents) != 1 {
+		t.Fatalf("ListAgents = %v, %v", agents, err)
+	}
+	if agents[0].DetectedVersion != "1.2.3" {
+		t.Errorf("agent version after upsert = %q", agents[0].DetectedVersion)
+	}
+}
