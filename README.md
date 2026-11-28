@@ -1,5 +1,7 @@
 # Obelix φbelix
 
+`golang` `go` `cli` `tui` `ai-agents` `agent-orchestration` `gstack` `saas-builder` `developer-tools` `open-source` `automation` `software-engineering`
+
 **Your AI-powered SaaS development agency. From idea to production, right from your terminal.**
 
 Obelix is a terminal-driven agency for building SaaS products: it organizes the work
