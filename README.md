@@ -4,19 +4,23 @@
 
 **Your AI-powered SaaS development agency. From idea to production, right from your terminal.**
 
-ΦBelix is a terminal-driven agency for building SaaS products: it organizes the work
-like a real software agency would, orchestrates external coding agents, and keeps a
-traceable memory of everything that happens. It takes a project from the first idea
-to production through an explicit workflow, with human validation at the strategic
-moments.
+ΦBelix is a terminal-driven agency for building SaaS products. It organizes the work
+like a real software agency would, drives external coding agents as managed processes,
+and keeps a traceable memory of everything that happens. Its goal — taking a project
+from the first idea to production through an explicit workflow, with human validation
+at the strategic moments — rests on the foundation shipped in v0.1; the scope section
+at the bottom states exactly what is operational today.
 
 ΦBelix is **not** a wrapper around a coding agent. It is the organization layer on top:
 
 - six specialized departments (Executive, Product, Design, Engineering, Quality & Security, Operations),
-- a lifecycle of workflows with explicit states, exit criteria and human approvals,
-- orchestration of [gstack](https://github.com/) skills and external coding agents,
-- a centralized, SQLite-backed operational memory with an append-only event log,
-- artifact production at every step,
+- an explicit product lifecycle — discovery, specification, design, architecture,
+  development, quality assurance, security review, delivery, retrospective — as a
+  state machine with approval and evidence gates,
+- dynamic discovery of gstack skills: real SKILL.md metadata, never a hardcoded catalog,
+- a provider-agnostic agent abstraction, driving external executables as bounded one-shot processes,
+- a centralized, SQLite-backed operational memory with versioned migrations and an append-only event log,
+- artifact recording: files live inside the project, the database keeps path, SHA-256 and size,
 - a CLI-first experience with an optional TUI dashboard.
 
 ## What it solves
@@ -70,7 +74,7 @@ Key principles:
 ## Requirements
 
 - Go **1.26+** (or newer) to build from source — see below for a no-sudo install.
-- Optional: a [gstack](https://github.com/) installation for skill discovery
+- Optional: a gstack installation for skill discovery
   (auto-discovered at `~/.claude/skills/gstack`, `$GSTACK_HOME`, or set `gstack.path`).
 - Optional: any coding agent executable you want to drive (e.g. Claude Code, Kilo,
   or any CLI). Nothing is hardwired: ΦBelix talks to executables, one request at a time.
@@ -102,7 +106,9 @@ obelix init
 - the project registration and the SQLite schema,
 - a first event in the log.
 
-Re-running `init` is safe: existing files are never overwritten.
+Re-running `init` is safe: existing files are never overwritten (it reports
+`created` for new paths and `using` for existing ones). Running `init` inside
+your home directory itself is refused: the global workspace is not a project.
 
 ## First commands
 
@@ -111,7 +117,7 @@ Re-running `init` is safe: existing files are never overwritten.
 | `obelix` | Welcome screen and command list |
 | `obelix version [--json]` | Version, commit, build date |
 | `obelix init` | Initialize the workspace and register the project |
-| `obelix doctor [--json]` | Diagnose environment: config, workspace, database, project, gstack, agent |
+| `obelix doctor [--json]` | Diagnose environment: go, workspace, database, project, gstack, agent |
 | `obelix status [--json]` | Live state of the system and the active project |
 | `obelix config [--json]` | Show the effective configuration (secrets masked) and its sources |
 | `obelix skills [--json]` | Discover gstack skills (name, version, path) |
@@ -168,14 +174,17 @@ skill files itself.
 
 - modular Go architecture, compiling binary, full CLI,
 - workspace + project initialization, idempotent,
-- `doctor`, `status`, `config`, `skills`, `team`, `workflows`, `version`,
+- `version`, `init`, `doctor`, `status`, `config`, `skills`, `team`, `workflows`, `ui`,
 - layered YAML configuration with validation and clear errors,
 - SQLite persistence with versioned migrations (projects, workflows, runs, tasks,
   agents, approvals, artifacts, events),
 - dynamic gstack discovery and SKILL.md metadata parsing,
 - provider-agnostic agent abstraction with a hardened generic adapter,
-- the six departments, the explicit workflow state machine,
-  the approval service, artifact recording,
+- the six departments, the workflow state machine (definitions, transitions,
+  approval and evidence gates — engine only, nothing executes it yet),
+- the approval service (request/decide with a full event trail) and artifact
+  recording (service and storage) — both unit-tested, neither has a CLI or TUI
+  surface yet,
 - the optional TUI dashboard.
 
 **Not yet implemented (do not expect it):**
@@ -185,6 +194,8 @@ skill files itself.
 - executing skills through an agent (selection and transmission are designed,
   execution lands with the v0.2 orchestration loop),
 - real exit-criteria verification (evidence recording exists; verification gates arrive later),
+- CLI and TUI surfaces for workflow runs, approvals and artifacts: the services
+  are implemented and unit-tested, but no command drives them yet,
 - interactive approvals inside the TUI,
 - additional agent providers beyond `generic`.
 
