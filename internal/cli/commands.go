@@ -264,6 +264,16 @@ func orDashStr(s string) string {
 	return s
 }
 
+// findStepCheck returns the deterministic check attached to a criterion.
+func findStepCheck(step workflow.Step, criterion string) *workflow.Check {
+	for i := range step.Checks {
+		if step.Checks[i].Criterion == criterion {
+			return &step.Checks[i]
+		}
+	}
+	return nil
+}
+
 type teamSkill struct {
 	Name      string `json:"name"`
 	Available bool   `json:"available"`
@@ -339,12 +349,22 @@ func newWorkflowsCmd(a *app.App, out io.Writer) *cobra.Command {
 				if s.RequireApproval {
 					approval = " [approval required]"
 				}
-				fmt.Fprintf(out, "  %d. %s — department: %s, skill: %s%s\n",
-					i+1, s.State, s.Department, orDashStr(s.Skill), approval)
+				fmt.Fprintf(out, "  %d. %s — department: %s, skill: %s, deliverable: %s%s\n",
+					i+1, s.State, s.Department, orDashStr(s.Skill), orDashStr(s.Deliverable), approval)
 				if len(s.ExitCriteria) > 0 {
 					fmt.Fprintf(out, "     exit criteria:\n")
 					for _, c := range s.ExitCriteria {
-						fmt.Fprintf(out, "       - %s\n", c)
+						fmt.Fprintf(out, "       - %s", c)
+						if chk := findStepCheck(s, c); chk != nil {
+							fmt.Fprintf(out, " [checked: %s artifact %q", chk.Kind, chk.Artifact)
+							if len(chk.Contains) > 0 {
+								fmt.Fprintf(out, ", must contain: %s", strings.Join(chk.Contains, ", "))
+							}
+							fmt.Fprint(out, "]")
+						} else {
+							fmt.Fprint(out, " [human approval]")
+						}
+						fmt.Fprintln(out)
 					}
 				}
 			}

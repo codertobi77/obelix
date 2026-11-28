@@ -72,6 +72,8 @@ func New(a *app.App, out, errOut io.Writer) *cobra.Command {
 		newSkillsCmd(a, out, errOut),
 		newTeamCmd(a, out),
 		newWorkflowsCmd(a, out),
+		newRunCmd(a, out, errOut),
+		newApprovalsCmd(a, out, errOut),
 		newUICmd(a, out, errOut),
 	)
 	return root

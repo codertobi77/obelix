@@ -20,8 +20,10 @@ var ErrNotFound = errors.New("not found")
 
 // Store wraps the SQLite database holding ΦBelix state.
 type Store struct {
-	db   *sql.DB
+	db   dbtx    // current execution surface: the pool, or the active transaction
+	base *sql.DB // nil for transaction-bound stores
 	path string
+	inTx bool
 }
 
 // Open opens (or creates) the SQLite database at path. The parent directory
@@ -34,24 +36,33 @@ func Open(path string) (*Store, error) {
 		}
 	}
 	dsn := "file:" + dsnPath(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
-	db, err := sql.Open("sqlite", dsn)
+	pool, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
 	}
 	// SQLite handles one writer at a time; ΦBelix is sequential by default.
-	db.SetMaxOpenConns(1)
-	if err := db.Ping(); err != nil {
-		db.Close()
+	pool.SetMaxOpenConns(1)
+	if err := pool.Ping(); err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
 	}
-	return &Store{db: db, path: path}, nil
+	return &Store{db: pool, base: pool, path: path}, nil
 }
 
-// Close closes the underlying database.
-func (s *Store) Close() error { return s.db.Close() }
+// Close closes the underlying database. Transaction-bound stores inherit
+// their lifetime from the enclosing Tx and are never closed directly.
+func (s *Store) Close() error {
+	if s.base == nil {
+		return nil
+	}
+	return s.base.Close()
+}
 
 // Path returns the database file path.
 func (s *Store) Path() string { return s.path }
+
+// InTx reports whether this store view is bound to an open transaction.
+func (s *Store) InTx() bool { return s.inTx }
 
 func dirOf(path string) string {
 	for i := len(path) - 1; i >= 0; i-- {

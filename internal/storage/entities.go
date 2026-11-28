@@ -40,10 +40,60 @@ type WorkflowRun struct {
 	WorkflowID   string `json:"workflow_id"`
 	ProjectID    string `json:"project_id"`
 	CurrentState string `json:"current_state"`
-	Status       string `json:"status"` // running | suspended | completed | failed
+	Status       string `json:"status"` // pending | running | awaiting_approval | completed | failed | cancelled | interrupted
 	StartedAt    string `json:"started_at"`
 	UpdatedAt    string `json:"updated_at"`
+	OwnerID      string `json:"owner_id"` // unique token of the executing process attempt
+	PID          int    `json:"pid"`
+	Error        string `json:"error"`
+	Feedback     string `json:"feedback"` // revision instructions consumed once by the next attempt
+	FinishedAt   string `json:"finished_at"`
+	Options      string `json:"options"` // JSON object, e.g. {"no_skill":true}
 }
+
+// Run status values for workflow runs.
+const (
+	RunPending          = "pending"
+	RunRunning          = "running"
+	RunAwaitingApproval = "awaiting_approval"
+	RunCompleted        = "completed"
+	RunFailed           = "failed"
+	RunCancelled        = "cancelled"
+	RunInterrupted      = "interrupted"
+)
+
+// Evidence is one recorded proof for an exit criterion of a run state.
+// Deterministic checks produce passed/failed rows; criteria verified by a
+// human produce pending_human_review rows that the approval decision
+// promotes to passed. A failed check is never promoted by an approval.
+type Evidence struct {
+	ID        string `json:"id"`
+	RunID     string `json:"run_id"`
+	State     string `json:"state"`
+	Criterion string `json:"criterion"`
+	Mechanism string `json:"mechanism"` // artifact_exists | file_contains | human
+	Status    string `json:"status"`    // passed | failed | pending_human_review
+	Detail    string `json:"detail"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+// Task status values.
+const (
+	TaskPending     = "pending"
+	TaskInProgress  = "in_progress"
+	TaskDone        = "done"
+	TaskBlocked     = "blocked"
+	TaskFailed      = "failed"
+	TaskInterrupted = "interrupted"
+)
+
+// Evidence status values.
+const (
+	EvidencePassed             = "passed"
+	EvidenceFailed             = "failed"
+	EvidencePendingHumanReview = "pending_human_review"
+)
 
 // Task is a unit of work inside a workflow run.
 type Task struct {

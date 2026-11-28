@@ -38,7 +38,7 @@ func newTestEnv(t *testing.T) (*Service, *storage.Store, *storage.Project, strin
 func TestSaveWritesFileAndMetadata(t *testing.T) {
 	svc, store, proj, root := newTestEnv(t)
 	content := "# Brief\n\nThe opportunity.\n"
-	a, err := svc.Save(proj, "brief", "discovery", content)
+	a, err := svc.Save(proj, "brief", "discovery", content, "run_1")
 	if err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -64,23 +64,26 @@ func TestSaveWritesFileAndMetadata(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Errorf("ListArtifacts = %v, %v", list, err)
 	}
+	if list[0].RunID != "run_1" {
+		t.Errorf("artifact run linkage = %q, want run_1", list[0].RunID)
+	}
 }
 
 func TestSaveRejectsTraversal(t *testing.T) {
 	svc, _, proj, _ := newTestEnv(t)
 	for _, bad := range []string{"../outside", "/abs/path", "../../.."} {
-		if _, err := svc.Save(proj, "brief", bad, "x"); err == nil {
+		if _, err := svc.Save(proj, "brief", bad, "x", ""); err == nil {
 			t.Errorf("subDir %q must be rejected", bad)
 		}
 	}
 	// The kind becomes part of the file name and must never escape either.
 	for _, bad := range []string{"", "../x", "../../x", "a/b", "/abs", ".."} {
-		if _, err := svc.Save(proj, bad, "discovery", "x"); err == nil {
+		if _, err := svc.Save(proj, bad, "discovery", "x", ""); err == nil {
 			t.Errorf("kind %q must be rejected", bad)
 		}
 	}
 	// A clean relative subdirectory is fine.
-	if _, err := svc.Save(proj, "brief", "a/b", "x"); err != nil {
+	if _, err := svc.Save(proj, "brief", "a/b", "x", "run_1"); err != nil {
 		t.Errorf("nested subdirectory must be allowed: %v", err)
 	}
 }

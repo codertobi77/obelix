@@ -23,6 +23,8 @@ This document describes the architecture actually implemented in v0.1.
 | `internal/skill` | generic skill model and `Provider` interface | — |
 | `internal/agent` | `Agent` interface, hardened `Generic` adapter, env allowlist | — |
 | `internal/workflow` | explicit state machine over the product lifecycle | — |
+| `internal/orchestration` | run engine: mission context, agent delegation, evidence gates, approvals, recovery | `workflow`, `agent`, `evidence`, `approval`, `gstack`, `storage` |
+| `internal/evidence` | deterministic exit-criteria evaluation against run artifacts | `storage`, `workflow` |
 | `internal/department` | the six departments (data + registry) | — |
 | `internal/approval` | approval request/decision service with event trace | `storage`, `core` |
 | `internal/project` | workspace markers, project registration and resolution | `storage`, `core` |
@@ -53,9 +55,14 @@ persistence (e.g. `skills`) never touch the filesystem beyond reads.
 ## Persistence
 
 Single SQLite database at `~/.obelix/data/obelix.db` (configurable). Schema is
-versioned (`schema_migrations`); v1 creates: `projects`, `agents`, `workflows`,
-`workflow_runs`, `tasks`, `approvals`, `artifacts`, `events`. Timestamps are
-RFC 3339 UTC strings; IDs are prefixed, time-sortable, random-suffixed strings.
+versioned (`schema_migrations`): v1 creates `projects`, `agents`, `workflows`,
+`workflow_runs`, `tasks`, `approvals`, `artifacts`, `events`; v2 adds a
+maintained event counter; v3 adds run execution fields (`owner_id`, `pid`,
+`error`, `feedback`, `finished_at`, `options`) and the `evidence` table.
+Timestamps are RFC 3339 UTC strings; IDs are prefixed, time-sortable,
+random-suffixed strings. Every multi-write transition (state changes, tasks,
+approvals, evidence, events) commits inside one transaction, guarded by
+compare-and-swap status updates.
 
 The `events` table is append-only and records every significant operation
 (project initialization, approval request/decision, artifact creation) so the
@@ -95,15 +102,50 @@ not claim to isolate external processes.
 `workflow.Definition` lists ordered steps; `workflow.Standard()` encodes the
 lifecycle Discovery → Specification → Design → Architecture → Development →
 Quality Assurance → Security Review → Delivery → Retrospective. Each step carries
-a department, an optional skill suggestion, optional human approval and exit
-criteria. `workflow.Run` enforces:
+a department, an optional skill suggestion, a deliverable (artifact kind),
+optional human approval, exit criteria and deterministic checks
+(`workflow.Check`). `workflow.DiscoverySpecification()` derives the two-step
+slice the engine executes in v0.3 from the same source of truth.
 
-- advancing requires: not suspended, approval recorded when required, and one
-  evidence entry per exit criterion,
-- evidence recorded by an agent is never sufficient by itself — verification
-  gates are a later, dedicated mechanism (v0.2+),
-- suspension/resume preserves the active step,
-- every transition is recorded in the run history.
+## Orchestration engine
+
+`internal/orchestration` turns a terminal command into a persisted execution:
+
+```
+run start discovery
+  ├─ fail fast: agent configured? parallelism supported? skill available?
+  ├─ tx: workflow row (ensure) + run (pending) + run.started event
+  ├─ locks: ~/.obelix/execution.lock + ~/.obelix/runs/<id>.lock (flock)
+  ├─ tx: task in_progress + run running (owner token, pid) + event
+  ├─ mission context (bounded, deterministic) → external agent (one-shot)
+  ├─ artifact: agent output stored verbatim, linked to the run
+  ├─ evidence: deterministic checks evaluated, evidence rows built
+  └─ tx: evidence + task + approval (if gated) + run + events
+approvals approve|reject <id>
+  └─ tx: approval decision + evidence promotion + FSM advance
+        + run update + events        (compare-and-swap on statuses)
+```
+
+Guarantees:
+
+- a step never advances on the agent's word: deterministic checks must pass
+  and the required approval must be recorded (a failed check fails the
+  attempt and never reaches approval);
+- transitions are idempotent: run updates carry the expected status and the
+  approval decision is guarded at the SQL level;
+- recovery: the per-run flock proves liveness (kernel-released on process
+  death, immune to PID reuse); a `running` run with a free lock is
+  reconciled to `interrupted` and only an explicit `run resume` re-executes
+  the step; the global execution lock keeps agent runs sequential;
+- the mission handed to the agent is bounded and deterministic; the agent's
+  output is untrusted data stored as an artifact.
+
+## Evidence model
+
+Evidence rows are per run and state, one per exit criterion. Deterministic
+checks (`internal/evidence`) produce `passed`/`failed`; criteria without a
+check stay `pending_human_review` until an approval promotes them (with the
+decision trace). The promotion never touches `failed` rows.
 
 ## Security model
 
@@ -121,6 +163,8 @@ criteria. `workflow.Run` enforces:
 
 Standard library tests only. Each module carries focused tests; CLI behavior is
 exercised end-to-end through `cli.Run` with isolated `HOME` and working
-directory. The agent adapter is tested against real system executables
-(`cat`, `false`, `sleep`, `env`, a temp shell script) — no real AI agent is
-required to run the suite.
+directory — including the full orchestration vertical slice (two approvals,
+persistence across process boundaries) driven by a fake agent script and a
+fixture gstack tree. The agent adapter is tested against real system
+executables (`cat`, `false`, `sleep`, `env`, a temp shell script) — no real AI
+agent and no network are required to run the suite.

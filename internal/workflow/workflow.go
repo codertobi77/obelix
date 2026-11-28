@@ -46,13 +46,36 @@ var (
 	ErrSuspended = errors.New("workflow run is suspended")
 )
 
+// Check is one deterministic verification attached to an exit criterion.
+// Kind artifact_exists looks for an artifact of the given kind produced by
+// the run and optionally requires substrings in its content. A criterion
+// without a check is verified by a human approval.
+type Check struct {
+	// Criterion is the exit criterion this check verifies (exact text
+	// of the corresponding Step.ExitCriteria entry).
+	Criterion string `json:"criterion"`
+	// Kind is the verification mechanism. v0.3 implements "artifact_exists".
+	Kind string `json:"kind"`
+	// Artifact is the expected artifact kind, e.g. "brief".
+	Artifact string `json:"artifact,omitempty"`
+	// Contains lists substrings that must appear in the artifact content.
+	Contains []string `json:"contains,omitempty"`
+}
+
+// Check mechanisms implemented by the evidence validator.
+const (
+	CheckArtifactExists = "artifact_exists"
+)
+
 // Step is one stage of a workflow definition.
 type Step struct {
 	State           State    `json:"state"`
-	Department      string   `json:"department"`       // department ID
-	Skill           string   `json:"skill,omitempty"`  // suggested gstack skill name
-	RequireApproval bool     `json:"require_approval"` // human approval gate
-	ExitCriteria    []string `json:"exit_criteria"`    // one evidence entry per criterion
+	Department      string   `json:"department"`            // department ID
+	Skill           string   `json:"skill,omitempty"`       // suggested gstack skill name
+	Deliverable     string   `json:"deliverable,omitempty"` // artifact kind produced by this step
+	RequireApproval bool     `json:"require_approval"`      // human approval gate
+	ExitCriteria    []string `json:"exit_criteria"`         // one evidence entry per criterion
+	Checks          []Check  `json:"checks,omitempty"`      // deterministic verifications per criterion
 }
 
 // Definition describes the workflow: its ordered steps.
@@ -64,26 +87,46 @@ type Definition struct {
 // Standard returns the canonical ΦBelix lifecycle:
 // Discovery → Specification → Design → Architecture → Development →
 // Quality Assurance → Security Review → Delivery → Retrospective.
+// Steps carry their deliverable, approval gate and deterministic checks;
+// the Discovery→Specification slice executed by the v0.3 engine derives
+// from this single source of truth.
 func Standard() Definition {
 	return Definition{
 		Name: "standard",
 		Steps: []Step{
 			{
-				State:        StateDiscovery,
-				Department:   "executive",
-				Skill:        "office-hours",
-				ExitCriteria: []string{"opportunity brief captured", "idea challenged and validated"},
+				State:           StateDiscovery,
+				Department:      "executive",
+				Skill:           "office-hours",
+				Deliverable:     "brief",
+				RequireApproval: true,
+				ExitCriteria:    []string{"opportunity brief captured", "idea challenged and validated"},
+				Checks: []Check{{
+					Criterion: "opportunity brief captured",
+					Kind:      CheckArtifactExists,
+					Artifact:  "brief",
+					Contains:  []string{"## Opportunity brief", "## Objectives"},
+				}},
 			},
 			{
-				State:        StateSpecification,
-				Department:   "product",
-				Skill:        "spec",
-				ExitCriteria: []string{"specification written", "acceptance criteria defined"},
+				State:           StateSpecification,
+				Department:      "product",
+				Skill:           "spec",
+				Deliverable:     "specification",
+				RequireApproval: true,
+				ExitCriteria:    []string{"specification written", "acceptance criteria agreed"},
+				Checks: []Check{{
+					Criterion: "specification written",
+					Kind:      CheckArtifactExists,
+					Artifact:  "specification",
+					Contains:  []string{"## Specification"},
+				}},
 			},
 			{
 				State:        StateDesign,
 				Department:   "design",
 				Skill:        "design-consultation",
+				Deliverable:  "design-direction",
 				ExitCriteria: []string{"design direction approved"},
 			},
 			{
@@ -102,18 +145,21 @@ func Standard() Definition {
 				State:        StateQualityAssurance,
 				Department:   "quality",
 				Skill:        "qa",
+				Deliverable:  "qa-report",
 				ExitCriteria: []string{"qa report produced", "known issues triaged"},
 			},
 			{
 				State:        StateSecurityReview,
 				Department:   "quality",
 				Skill:        "cso",
+				Deliverable:  "security-review",
 				ExitCriteria: []string{"security review passed"},
 			},
 			{
 				State:           StateDelivery,
 				Department:      "operations",
 				Skill:           "ship",
+				Deliverable:     "release",
 				RequireApproval: true,
 				ExitCriteria:    []string{"release prepared", "deployment approved"},
 			},
@@ -121,10 +167,19 @@ func Standard() Definition {
 				State:        StateRetrospective,
 				Department:   "operations",
 				Skill:        "retro",
+				Deliverable:  "retrospective",
 				ExitCriteria: []string{"retrospective recorded"},
 			},
 		},
 	}
+}
+
+// DiscoverySpecification returns the v0.3 execution slice: the first two
+// steps of the standard lifecycle. Runs created by the orchestration
+// engine use this definition; completing it ends the run as completed.
+func DiscoverySpecification() Definition {
+	std := Standard()
+	return Definition{Name: "discovery-specification", Steps: append([]Step(nil), std.Steps[:2]...)}
 }
 
 // Transition records one executed state change.

@@ -44,9 +44,12 @@ make clean   # remove bin/
 
 - Tests use the standard library (`testing`) only.
 - Tests must not require network, a real gstack installation, or a real agent:
-  use `t.TempDir()` fixtures for gstack trees and system executables
-  (`cat`, `false`, `sleep`) for the agent adapter.
+  use `t.TempDir()` fixtures for gstack trees and fake agent shell scripts
+  (success, failure, timeout, echo-only) for the orchestration path.
 - CLI tests isolate the environment with `t.Setenv("HOME", …)` and `t.Chdir`.
+- The orchestration vertical slice (`internal/cli/run_test.go`,
+  `TestVerticalSlice`) runs the whole Discovery→Specification path with two
+  human approvals against a fixture gstack and a fake agent.
 - Run everything before pushing: `go vet ./... && gofmt -l . && go test ./...`.
 
 ## Migrations

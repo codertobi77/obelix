@@ -1,7 +1,9 @@
 package workflow
 
 import (
+	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -38,19 +40,22 @@ func TestNewRunRejectsEmptyAndDuplicateStates(t *testing.T) {
 
 func TestAdvanceRequiresEvidenceAndApproval(t *testing.T) {
 	r := newTestRun(t)
-	if err := r.CanAdvance(); !errors.Is(err, ErrEvidenceRequired) {
-		t.Errorf("advance without evidence must fail with ErrEvidenceRequired, got: %v", err)
+	// Discovery now carries an approval gate: it is checked first.
+	if err := r.CanAdvance(); !errors.Is(err, ErrApprovalRequired) {
+		t.Errorf("advance without approval must fail with ErrApprovalRequired, got: %v", err)
 	}
-	// Wrong evidence count is rejected.
 	if err := r.RecordEvidence(StateDiscovery, []string{"only one"}); !errors.Is(err, ErrEvidenceRequired) {
 		t.Errorf("partial evidence must be rejected, got: %v", err)
 	}
 	if err := r.RecordEvidence(StateDiscovery, []string{"brief captured", "idea validated"}); err != nil {
 		t.Fatalf("RecordEvidence: %v", err)
 	}
+	if err := r.MarkApproved(); err != nil {
+		t.Fatalf("MarkApproved: %v", err)
+	}
 	tr, err := r.Advance(now)
 	if err != nil {
-		t.Fatalf("Advance after full evidence: %v", err)
+		t.Fatalf("Advance after evidence and approval: %v", err)
 	}
 	if tr.From != StateDiscovery || tr.To != StateSpecification {
 		t.Errorf("transition = %s -> %s", tr.From, tr.To)
@@ -202,7 +207,47 @@ func TestStandardDefinitionCoversLifecycle(t *testing.T) {
 			}
 		}
 	}
-	if !def.Steps[3].RequireApproval || !def.Steps[7].RequireApproval {
-		t.Error("architecture and delivery steps must require approval")
+	for _, i := range []int{0, 1, 3, 7} {
+		if !def.Steps[i].RequireApproval {
+			t.Errorf("step %s must require approval", def.Steps[i].State)
+		}
+	}
+	for _, i := range []int{2, 4, 5, 6, 8} {
+		if def.Steps[i].RequireApproval {
+			t.Errorf("step %s must not require approval", def.Steps[i].State)
+		}
+	}
+}
+
+func TestDiscoverySpecificationSlice(t *testing.T) {
+	def := DiscoverySpecification()
+	if def.Name != "discovery-specification" {
+		t.Errorf("name = %q", def.Name)
+	}
+	if len(def.Steps) != 2 || def.Steps[0].State != StateDiscovery || def.Steps[1].State != StateSpecification {
+		t.Fatalf("slice steps = %+v", def.Steps)
+	}
+	for _, s := range def.Steps {
+		if !s.RequireApproval || len(s.Checks) != 1 || s.Deliverable == "" {
+			t.Errorf("slice step %s must carry approval, checks and deliverable: %+v", s.State, s)
+		}
+	}
+	if len(def.Steps[0].Checks[0].Contains) != 2 {
+		t.Errorf("discovery check must require two sections: %+v", def.Steps[0].Checks)
+	}
+}
+
+func TestStepChecksJSONRoundTrip(t *testing.T) {
+	def := DiscoverySpecification()
+	data, err := json.Marshal(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Definition
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(def, back) {
+		t.Errorf("definition does not survive JSON round-trip:\n got %+v\nwant %+v", back, def)
 	}
 }

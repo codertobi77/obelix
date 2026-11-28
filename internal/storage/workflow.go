@@ -1,6 +1,9 @@
 package storage
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // CreateWorkflow inserts a workflow definition attached to a project.
 func (s *Store) CreateWorkflow(w Workflow) error {
@@ -39,11 +42,17 @@ func (s *Store) ListWorkflows(projectID string) ([]Workflow, error) {
 	return out, rows.Err()
 }
 
+// ErrStatusConflict is returned when a conditional state update matches no
+// row because the run moved to a different status than expected. It makes
+// run transitions idempotent under concurrency.
+var ErrStatusConflict = errors.New("status conflict")
+
 // CreateRun inserts a new workflow run.
 func (s *Store) CreateRun(r WorkflowRun) error {
-	_, err := s.db.Exec(`INSERT INTO workflow_runs (id, workflow_id, project_id, current_state, status, started_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.WorkflowID, r.ProjectID, r.CurrentState, r.Status, r.StartedAt, r.UpdatedAt)
+	_, err := s.db.Exec(`INSERT INTO workflow_runs (id, workflow_id, project_id, current_state, status, started_at, updated_at, owner_id, pid, error, feedback, finished_at, options)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.WorkflowID, r.ProjectID, r.CurrentState, r.Status, r.StartedAt, r.UpdatedAt,
+		r.OwnerID, r.PID, r.Error, r.Feedback, r.FinishedAt, r.Options)
 	if err != nil {
 		return fmt.Errorf("create run: %w", err)
 	}
@@ -53,9 +62,10 @@ func (s *Store) CreateRun(r WorkflowRun) error {
 // GetRun returns the run with the given ID.
 func (s *Store) GetRun(id string) (*WorkflowRun, error) {
 	var r WorkflowRun
-	err := s.db.QueryRow(`SELECT id, workflow_id, project_id, current_state, status, started_at, updated_at
+	err := s.db.QueryRow(`SELECT id, workflow_id, project_id, current_state, status, started_at, updated_at, owner_id, pid, error, feedback, finished_at, options
 		FROM workflow_runs WHERE id = ?`, id).
-		Scan(&r.ID, &r.WorkflowID, &r.ProjectID, &r.CurrentState, &r.Status, &r.StartedAt, &r.UpdatedAt)
+		Scan(&r.ID, &r.WorkflowID, &r.ProjectID, &r.CurrentState, &r.Status, &r.StartedAt, &r.UpdatedAt,
+			&r.OwnerID, &r.PID, &r.Error, &r.Feedback, &r.FinishedAt, &r.Options)
 	if isNoRows(err) {
 		return nil, fmt.Errorf("%w: run %q", ErrNotFound, id)
 	}
@@ -78,10 +88,33 @@ func (s *Store) UpdateRun(id, currentState, status, now string) error {
 	return nil
 }
 
+// UpdateRunRuntime persists every execution field of a run, guarded by the
+// status the caller observed. When the stored status differs (a concurrent
+// transition already happened), ErrStatusConflict is returned and nothing
+// is written.
+func (s *Store) UpdateRunRuntime(r WorkflowRun, expectedStatus string) error {
+	res, err := s.db.Exec(`UPDATE workflow_runs
+		SET current_state = ?, status = ?, owner_id = ?, pid = ?, error = ?, feedback = ?, finished_at = ?, options = ?, updated_at = ?
+		WHERE id = ? AND status = ?`,
+		r.CurrentState, r.Status, r.OwnerID, r.PID, r.Error, r.Feedback, r.FinishedAt, r.Options, r.UpdatedAt,
+		r.ID, expectedStatus)
+	if err != nil {
+		return fmt.Errorf("update run runtime: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		stored, getErr := s.GetRun(r.ID)
+		if getErr != nil {
+			return fmt.Errorf("%w: run %q no longer exists", ErrNotFound, r.ID)
+		}
+		return fmt.Errorf("%w: run %q is %q, expected %q", ErrStatusConflict, r.ID, stored.Status, expectedStatus)
+	}
+	return nil
+}
+
 // ListRuns returns the runs of a project (all runs when projectID is
 // empty), newest first.
 func (s *Store) ListRuns(projectID string) ([]WorkflowRun, error) {
-	q := `SELECT id, workflow_id, project_id, current_state, status, started_at, updated_at FROM workflow_runs`
+	q := `SELECT id, workflow_id, project_id, current_state, status, started_at, updated_at, owner_id, pid, error, feedback, finished_at, options FROM workflow_runs`
 	args := []any{}
 	if projectID != "" {
 		q += ` WHERE project_id = ?`
@@ -96,12 +129,44 @@ func (s *Store) ListRuns(projectID string) ([]WorkflowRun, error) {
 	var out []WorkflowRun
 	for rows.Next() {
 		var r WorkflowRun
-		if err := rows.Scan(&r.ID, &r.WorkflowID, &r.ProjectID, &r.CurrentState, &r.Status, &r.StartedAt, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.WorkflowID, &r.ProjectID, &r.CurrentState, &r.Status, &r.StartedAt, &r.UpdatedAt,
+			&r.OwnerID, &r.PID, &r.Error, &r.Feedback, &r.FinishedAt, &r.Options); err != nil {
 			return nil, fmt.Errorf("scan run: %w", err)
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// GetWorkflow returns the workflow definition with the given ID.
+func (s *Store) GetWorkflow(id string) (*Workflow, error) {
+	var w Workflow
+	err := s.db.QueryRow(`SELECT id, project_id, name, definition, created_at FROM workflows WHERE id = ?`, id).
+		Scan(&w.ID, &w.ProjectID, &w.Name, &w.Definition, &w.CreatedAt)
+	if isNoRows(err) {
+		return nil, fmt.Errorf("%w: workflow %q", ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get workflow: %w", err)
+	}
+	return &w, nil
+}
+
+// EnsureWorkflow inserts the workflow definition for a project when absent
+// (unique per project and name) and returns the stored workflow ID. The
+// caller proposes an ID; on a concurrent insert the existing row wins.
+// Safe against races: a conflicting insert is ignored.
+func (s *Store) EnsureWorkflow(projectID, id, name, definitionJSON, now string) (string, error) {
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO workflows (id, project_id, name, definition, created_at)
+		VALUES (?, ?, ?, ?, ?)`, id, projectID, name, definitionJSON, now)
+	if err != nil {
+		return "", fmt.Errorf("ensure workflow: %w", err)
+	}
+	var stored string
+	if err := s.db.QueryRow(`SELECT id FROM workflows WHERE project_id = ? AND name = ?`, projectID, name).Scan(&stored); err != nil {
+		return "", fmt.Errorf("ensure workflow: %w", err)
+	}
+	return stored, nil
 }
 
 // CountRuns returns the total number of runs.

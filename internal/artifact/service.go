@@ -31,10 +31,22 @@ func New(store *storage.Store, clock core.Clock) *Service {
 	return &Service{store: store, clock: clock}
 }
 
+// atomic runs fn inside a transaction unless the caller already provides
+// one, keeping the artifact row and its event coherent.
+func (s *Service) atomic(fn func(tx *storage.Store) error) error {
+	if s.store.InTx() {
+		return fn(s.store)
+	}
+	return s.store.Tx(fn)
+}
+
 // Save writes content under .obelix/artifacts/<subDir>/<kind>-<ts>.md
 // inside the project and records the artifact metadata. subDir must be a
 // clean relative path without traversal; kind must be a plain file name.
-func (s *Service) Save(proj *storage.Project, kind, subDir, content string) (*storage.Artifact, error) {
+// runID links the artifact to the workflow run that produced it (empty
+// for artifacts created outside a run). The file write happens first;
+// the database row and its event commit atomically.
+func (s *Service) Save(proj *storage.Project, kind, subDir, content, runID string) (*storage.Artifact, error) {
 	if kind == "" || kind != filepath.Base(kind) || strings.Contains(kind, "..") || strings.ContainsAny(kind, `/\`) {
 		return nil, fmt.Errorf("artifact kind %q must be a plain name", kind)
 	}
@@ -62,22 +74,26 @@ func (s *Service) Save(proj *storage.Project, kind, subDir, content string) (*st
 	a := &storage.Artifact{
 		ID:        core.NewID("art"),
 		ProjectID: proj.ID,
+		RunID:     runID,
 		Kind:      kind,
 		Path:      rel,
 		SHA256:    hex.EncodeToString(sum[:]),
 		SizeBytes: int64(len(content)),
 		CreatedAt: core.FormatTime(now),
 	}
-	if err := s.store.CreateArtifact(*a); err != nil {
-		return nil, err
-	}
-	if _, err := s.store.AppendEvent(storage.Event{
-		OccurredAt: core.FormatTime(time.Now()),
-		ProjectID:  proj.ID,
-		Actor:      "obelix",
-		Kind:       "artifact.saved",
-		Subject:    a.Kind,
-		Payload:    fmt.Sprintf(`{"artifact_id":%q,"path":%q}`, a.ID, a.Path),
+	if err := s.atomic(func(tx *storage.Store) error {
+		if err := tx.CreateArtifact(*a); err != nil {
+			return err
+		}
+		_, err := tx.AppendEvent(storage.Event{
+			OccurredAt: core.FormatTime(time.Now()),
+			ProjectID:  proj.ID,
+			Actor:      "obelix",
+			Kind:       "artifact.saved",
+			Subject:    a.Kind,
+			Payload:    fmt.Sprintf(`{"artifact_id":%q,"path":%q,"run_id":%q}`, a.ID, a.Path, a.RunID),
+		})
+		return err
 	}); err != nil {
 		return nil, err
 	}

@@ -5,21 +5,24 @@
 **Your AI-powered SaaS development agency. From idea to production, right from your terminal.**
 
 ΦBelix is a terminal-driven agency for building SaaS products. It organizes the work
-like a real software agency would, drives external coding agents as managed processes,
-and keeps a traceable memory of everything that happens. Its goal — taking a project
-from the first idea to production through an explicit workflow, with human validation
-at the strategic moments — rests on the foundation shipped in v0.1; the scope section
-at the bottom states exactly what is operational today.
+like a real software agency would, drives external coding agents as managed
+processes, and keeps a traceable memory of everything that happens. Its v0.3
+orchestration engine runs the first real path — Discovery → Specification — from a
+terminal command to a human-validated deliverable; the scope section at the bottom
+states exactly what is operational today.
 
 ΦBelix is **not** a wrapper around a coding agent. It is the organization layer on top:
 
 - six specialized departments (Executive, Product, Design, Engineering, Quality & Security, Operations),
+- an orchestration engine executing the Discovery → Specification path: bounded mission
+  context, external agent, artifacts, deterministic evidence checks, two human approvals,
 - an explicit product lifecycle — discovery, specification, design, architecture,
-  development, quality assurance, security review, delivery, retrospective — as a
-  state machine with approval and evidence gates,
+  development, quality assurance, security review, delivery, retrospective — modeled
+  as a state machine with approval and evidence gates,
 - dynamic discovery of gstack skills: real SKILL.md metadata, never a hardcoded catalog,
 - a provider-agnostic agent abstraction, driving external executables as bounded one-shot processes,
-- a centralized, SQLite-backed operational memory with versioned migrations and an append-only event log,
+- a centralized, SQLite-backed operational memory with versioned migrations, transactions
+  and an append-only event log,
 - artifact recording: files live inside the project, the database keeps path, SHA-256 and size,
 - a CLI-first experience with an optional TUI dashboard.
 
@@ -47,20 +50,24 @@ declare victory without evidence, and take irreversible actions without asking.
                     ┌──────────▼──────────┐
                     │     internal/app    │  composition root
                     └──────────┬──────────┘
-       ┌───────────┬───────────┼───────────┬───────────────┐
-       ▼           ▼           ▼           ▼               ▼
-  workflow     approval     project    artifact        doctor
-  (FSM)        (gates)      service    service         checks
-       │           │           │           │
-       └───────────┴─────┬─────┴───────────┘
-                         ▼
+          ┌────────────────────▼─────────────────────┐
+          │        internal/orchestration            │  run engine
+          │  context · agent · evidence · recovery   │
+          └───────┬──────────┬──────────┬────────────┘
+                  ▼          ▼          ▼
+        ┌─────────────┐ ┌──────────┐ ┌───────────┐
+        │  workflow   │ │ approval │ │ artifact  │
+        │  (FSM)      │ │ service  │ │ service   │
+        └──────┬──────┘ └────┬─────┘ └─────┬─────┘
+               └─────────────┼─────────────┘
+                             ▼
                   internal/storage  (SQLite, migrations, entities)
-                         ▲
-       ┌─────────────────┴─────────────────┐
-       ▼                                   ▼
-  internal/gstack                    internal/agent
-  dynamic skill discovery            provider-agnostic adapters
-  (SKILL.md parsing)                 (external processes only)
+                             ▲
+       ┌─────────────────────┴─────────────────────┐
+       ▼                                           ▼
+  internal/gstack                            internal/agent
+  dynamic skill discovery                    provider-agnostic adapters
+  (SKILL.md parsing)                         (external processes only)
 ```
 
 Key principles:
@@ -70,6 +77,8 @@ Key principles:
 - **Local-first.** No server, no Docker, no daemon required.
 - **Explicit autonomy.** Ordinary analysis runs alone; strategy and destructive
   actions require a human decision, always traceable.
+- **Claims are not proof.** A step advances only when deterministic checks
+  pass and the required human approvals are recorded — atomically.
 
 ## Requirements
 
@@ -123,9 +132,58 @@ your home directory itself is refused: the global workspace is not a project.
 | `obelix skills [--json]` | Discover gstack skills (name, version, path) |
 | `obelix team [--json]` | Show the six departments and their skills |
 | `obelix workflows [--json]` | Show the lifecycle workflow and its gates |
+| `obelix run start discovery [--goal "..."] [--json]` | Start a run and execute the Discovery step |
+| `obelix run list [--json]` | List the runs of the active project |
+| `obelix run show <run-id> [--json]` | Inspect a run: tasks, evidence, artifacts, approvals |
+| `obelix run resume <run-id> [--json]` | Execute the next step, or recover an interrupted run |
+| `obelix run cancel <run-id>` | Cancel a run that is not executing |
+| `obelix approvals list|show <id>|approve|reject [--json]` | Review and decide human validations |
 | `obelix ui` | Optional TUI dashboard (`q` to quit) |
 
 Commands producing structured data accept `--json`.
+
+## Run your first mission
+
+```sh
+cd path/to/your-saas-project
+obelix init
+
+# start the workflow: ΦBelix resolves the department, the skill and your
+# agent, builds a bounded mission, runs it, records the artifact and
+# verifies the exit criteria
+obelix run start discovery --goal "validate the opportunity"
+
+# the brief now waits for a human decision
+obelix approvals list
+obelix approvals show <approval-id>     # criteria, checks, evidence
+obelix approvals approve <approval-id> --by me
+
+# the run advanced to Specification; execute it the same way
+obelix run resume <run-id>
+obelix approvals approve <approval-id> --by me
+
+# inspect everything, at any time, even after closing the terminal
+obelix run show <run-id>
+```
+
+What the engine guarantees:
+
+- the agent receives a **bounded, deterministic mission** (project, goal,
+  step, department role, skill instructions, expected deliverable, exit
+  criteria, revision feedback) — never a database dump;
+- the agent's output is stored verbatim as an artifact and **verified**:
+  stating "done" proves nothing, and echoing the requirements proves nothing
+  either — required section headers must appear as real headings;
+- a step only advances when its deterministic checks pass **and** its human
+  approvals are recorded — in one transaction, idempotent;
+- if the terminal closes or the process dies mid-step, the run is detected
+  as interrupted (per-run lock + owner token) and `obelix run resume`
+  recovers it explicitly;
+- a rejected approval records revision feedback that the next attempt
+  receives in its context;
+- if the suggested gstack skill is missing, the run fails fast with a hint —
+  pass `--no-skill` to run on the department role alone (the choice is
+  recorded in the run and visible in `run show`).
 
 ## Configure gstack
 
@@ -150,7 +208,7 @@ list. Unreadable skill files are reported as issues, not silently skipped.
 
 ## Configure an external agent
 
-v0.1 ships one provider: `generic`. It launches any executable once per request,
+v0.3 ships one provider: `generic`. It launches any executable once per request,
 passes the instruction on **stdin** (or as an argument when the argument list
 contains `{instruction}`), captures stdout/stderr with bounded buffers, applies a
 timeout, and inherits only an allowlisted environment.
@@ -170,34 +228,44 @@ skill files itself.
 
 ## What works today, what comes next
 
-**Available in v0.1** (nothing here is simulated):
+**Available in v0.3** (nothing here is simulated):
 
 - modular Go architecture, compiling binary, full CLI,
 - workspace + project initialization, idempotent,
 - `version`, `init`, `doctor`, `status`, `config`, `skills`, `team`, `workflows`, `ui`,
 - layered YAML configuration with validation and clear errors,
 - SQLite persistence with versioned migrations (projects, workflows, runs, tasks,
-  agents, approvals, artifacts, events),
-- dynamic gstack discovery and SKILL.md metadata parsing,
+  agents, approvals, artifacts, evidence, events) and transactional state changes,
+- **the orchestration engine**: `run start discovery` → mission context → external
+  agent → artifact → deterministic evidence → human approval, then the same for
+  Specification, ending the run as `completed`,
+- **approval CLI**: list, inspect (criteria, checks, evidence), approve, reject
+  with revision feedback applied on the next attempt,
+- **crash-safe recovery**: per-run lock plus owner token, interrupted-run
+  reconciliation, explicit resume; a global execution lock keeps agent runs
+  sequential machine-wide,
+- dynamic gstack discovery, SKILL.md metadata and instruction loading,
 - provider-agnostic agent abstraction with a hardened generic adapter,
-- the six departments, the workflow state machine (definitions, transitions,
-  approval and evidence gates — engine only, nothing executes it yet),
-- the approval service (request/decide with a full event trail) and artifact
-  recording (service and storage) — both unit-tested, neither has a CLI or TUI
-  surface yet,
+- the six departments and the full lifecycle definition (nine steps with gates
+  and checks),
 - the optional TUI dashboard.
 
 **Not yet implemented (do not expect it):**
 
-- running a workflow end-to-end (the engine has structures and transitions;
-  orchestration of agent runs per step arrives in v0.2),
-- executing skills through an agent (selection and transmission are designed,
-  execution lands with the v0.2 orchestration loop),
-- real exit-criteria verification (evidence recording exists; verification gates arrive later),
-- CLI and TUI surfaces for workflow runs, approvals and artifacts: the services
-  are implemented and unit-tested, but no command drives them yet,
-- interactive approvals inside the TUI,
-- additional agent providers beyond `generic`.
+- workflow steps beyond Specification (design → retrospective are modeled in the
+  lifecycle but the engine executes the two-step slice only),
+- check kinds beyond `artifact_exists` — a check already requires the
+  deliverable and specific sections; richer validators (structure, links,
+  lint-like gates) arrive with later steps,
+- parallel or multi-agent execution (`execution.max_parallel_tasks > 1` is
+  refused with an explicit error),
+- automatic deployment, publishing or destructive operations (always gated by
+  human approvals),
+- graceful in-process shutdown on Ctrl-C during a step (the crash-safe
+  recovery covers it),
+- Windows support for run execution locks (unix only; the engine refuses to
+  run unguarded),
+- richer agent adapters beyond the generic one-shot protocol.
 
 ## Development
 
@@ -209,7 +277,8 @@ make fmt     # format
 ```
 
 See [docs/architecture.md](docs/architecture.md) and [docs/development.md](docs/development.md).
-Architectural decisions are recorded as ADRs in [docs/decisions/](docs/decisions/).
+Architectural decisions are recorded as ADRs in [docs/decisions/](docs/decisions/),
+and released changes in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

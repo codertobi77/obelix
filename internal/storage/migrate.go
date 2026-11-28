@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -124,6 +125,32 @@ var migrations = []migration{
 			 END`,
 		},
 	},
+	{
+		// Version 3 supports the orchestration engine: run execution
+		// tracking (owner token, pid, error, revision feedback, finish
+		// time, run options) and persisted evidence for exit criteria.
+		Version: 3,
+		Stmts: []string{
+			`ALTER TABLE workflow_runs ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE workflow_runs ADD COLUMN pid INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE workflow_runs ADD COLUMN error TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE workflow_runs ADD COLUMN feedback TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE workflow_runs ADD COLUMN finished_at TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE workflow_runs ADD COLUMN options TEXT NOT NULL DEFAULT '{}'`,
+			`CREATE TABLE evidence (
+				id         TEXT PRIMARY KEY,
+				run_id     TEXT NOT NULL REFERENCES workflow_runs(id),
+				state      TEXT NOT NULL,
+				criterion  TEXT NOT NULL,
+				mechanism  TEXT NOT NULL,
+				status     TEXT NOT NULL,
+				detail     TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL DEFAULT ''
+			)`,
+			`CREATE INDEX idx_evidence_run ON evidence(run_id)`,
+		},
+	},
 }
 
 // Migrate applies all pending migrations in order, each inside a
@@ -131,6 +158,11 @@ var migrations = []migration{
 // database written by a newer binary is rejected with a clear error
 // instead of failing later with opaque schema mismatches.
 func (s *Store) Migrate() error {
+	return s.migrateUpTo(len(migrations))
+}
+
+// migrateUpTo applies migrations up to and including the target version.
+func (s *Store) migrateUpTo(target int) error {
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    INTEGER PRIMARY KEY,
 		applied_at TEXT NOT NULL
@@ -142,6 +174,9 @@ func (s *Store) Migrate() error {
 		return fmt.Errorf("database schema v%d was written by a newer obelix (this binary supports up to v%d); upgrade obelix to continue", current.Int64, len(migrations))
 	}
 	for _, m := range migrations {
+		if m.Version > target {
+			break
+		}
 		applied, err := s.versionApplied(m.Version)
 		if err != nil {
 			return err
@@ -166,7 +201,10 @@ func (s *Store) versionApplied(version int) (bool, error) {
 }
 
 func (s *Store) applyMigration(m migration) error {
-	tx, err := s.db.Begin()
+	if s.base == nil {
+		return errors.New("cannot migrate inside a transaction")
+	}
+	tx, err := s.base.Begin()
 	if err != nil {
 		return err
 	}

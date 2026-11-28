@@ -29,6 +29,16 @@ type Service struct {
 	required map[string]bool
 }
 
+// atomic runs fn inside a transaction when the store is not already in
+// one, so services stay coherent whether or not their caller composed
+// them into a larger transaction.
+func (s *Service) atomic(fn func(tx *storage.Store) error) error {
+	if s.store.InTx() {
+		return fn(s.store)
+	}
+	return s.store.Tx(fn)
+}
+
 // New builds an approval service. required lists the categories that must
 // always be validated by a human (from execution.require_approval_for);
 // requests for other categories are auto-approved by policy and still
@@ -68,16 +78,58 @@ func (s *Service) Request(projectID, kind, subject, reason string) (*storage.App
 		a.DecidedBy = "policy"
 		a.DecidedAt = now
 	}
-	if err := s.store.CreateApproval(*a); err != nil {
+	if err := s.atomic(func(tx *storage.Store) error {
+		if err := tx.CreateApproval(*a); err != nil {
+			return err
+		}
+		_, err := tx.AppendEvent(storage.Event{
+			OccurredAt: now,
+			ProjectID:  projectID,
+			Actor:      "obelix",
+			Kind:       "approval.requested",
+			Subject:    kind + ": " + subject,
+			Payload:    fmt.Sprintf(`{"approval_id":%q,"status":%q}`, a.ID, a.Status),
+		})
+		return err
+	}); err != nil {
 		return nil, err
 	}
-	if _, err := s.store.AppendEvent(storage.Event{
-		OccurredAt: now,
-		ProjectID:  projectID,
-		Actor:      "obelix",
-		Kind:       "approval.requested",
-		Subject:    kind + ": " + subject,
-		Payload:    fmt.Sprintf(`{"approval_id":%q,"status":%q}`, a.ID, a.Status),
+	return a, nil
+}
+
+// RequestStep opens the approval of a workflow step gate. Unlike policy
+// approvals, step gates are definition-driven: the decision always
+// belongs to a human, whatever execution.require_approval_for contains.
+// The approval is attached to the run so the orchestration engine can
+// apply the decision atomically.
+func (s *Service) RequestStep(projectID, runID, step, subject, reason string) (*storage.Approval, error) {
+	if subject == "" {
+		return nil, fmt.Errorf("approval subject must not be empty")
+	}
+	now := core.FormatTime(s.clock())
+	a := &storage.Approval{
+		ID:        core.NewID("apr"),
+		ProjectID: projectID,
+		RunID:     runID,
+		Kind:      "workflow_step",
+		Subject:   subject,
+		Reason:    reason,
+		Status:    StatusPending,
+		CreatedAt: now,
+	}
+	if err := s.atomic(func(tx *storage.Store) error {
+		if err := tx.CreateApproval(*a); err != nil {
+			return err
+		}
+		_, err := tx.AppendEvent(storage.Event{
+			OccurredAt: now,
+			ProjectID:  projectID,
+			Actor:      "obelix",
+			Kind:       "approval.requested",
+			Subject:    a.Kind + ": " + subject,
+			Payload:    fmt.Sprintf(`{"approval_id":%q,"status":%q,"run_id":%q,"step":%q}`, a.ID, a.Status, runID, step),
+		})
+		return err
 	}); err != nil {
 		return nil, err
 	}
@@ -102,20 +154,23 @@ func (s *Service) Decide(id string, approved bool, by, note string) (*storage.Ap
 		status = StatusApproved
 	}
 	now := core.FormatTime(s.clock())
-	if err := s.store.UpdateApprovalDecision(id, status, by, now, note); err != nil {
-		return nil, err
-	}
-	a.Status, a.DecidedBy, a.DecidedAt, a.Note = status, by, now, note
-	if _, err := s.store.AppendEvent(storage.Event{
-		OccurredAt: now,
-		ProjectID:  a.ProjectID,
-		Actor:      "human:" + by,
-		Kind:       "approval.decided",
-		Subject:    a.Kind + ": " + a.Subject,
-		Payload:    fmt.Sprintf(`{"approval_id":%q,"status":%q}`, a.ID, status),
+	if err := s.atomic(func(tx *storage.Store) error {
+		if err := tx.UpdateApprovalDecision(id, status, by, now, note); err != nil {
+			return err
+		}
+		_, err := tx.AppendEvent(storage.Event{
+			OccurredAt: now,
+			ProjectID:  a.ProjectID,
+			Actor:      "human:" + by,
+			Kind:       "approval.decided",
+			Subject:    a.Kind + ": " + a.Subject,
+			Payload:    fmt.Sprintf(`{"approval_id":%q,"status":%q}`, a.ID, status),
+		})
+		return err
 	}); err != nil {
 		return nil, err
 	}
+	a.Status, a.DecidedBy, a.DecidedAt, a.Note = status, by, now, note
 	return a, nil
 }
 

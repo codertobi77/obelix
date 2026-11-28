@@ -141,6 +141,31 @@ func TestFindIgnoresSkillsInsideSkippedDirs(t *testing.T) {
 	}
 }
 
+func TestLoadSkillReturnsBodyAndMetadata(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "loader", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := "---\nname: loader\ndescription: Load test skill\n---\n\n# Instructions\n\nDo the thing, carefully.\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, body, err := LoadSkill(path)
+	if err != nil {
+		t.Fatalf("LoadSkill: %v", err)
+	}
+	if s.Name != "loader" || s.Description != "Load test skill" {
+		t.Errorf("metadata = %+v", s)
+	}
+	if body != "# Instructions\n\nDo the thing, carefully." {
+		t.Errorf("instruction body = %q", body)
+	}
+	if _, _, err := LoadSkill(filepath.Join(t.TempDir(), "missing", "SKILL.md")); !errors.Is(err, ErrMissingSkill) {
+		t.Errorf("missing file = %v, want ErrMissingSkill", err)
+	}
+}
+
 func TestFindPriorityAndDefaults(t *testing.T) {
 	root := fixtureTree(t)
 	home := t.TempDir()
