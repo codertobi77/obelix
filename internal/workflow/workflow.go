@@ -76,6 +76,10 @@ type Step struct {
 	RequireApproval bool     `json:"require_approval"`      // human approval gate
 	ExitCriteria    []string `json:"exit_criteria"`         // one evidence entry per criterion
 	Checks          []Check  `json:"checks,omitempty"`      // deterministic verifications per criterion
+	// Upstream lists the artifact kinds produced by earlier validated
+	// steps that this step receives as reference data in its mission
+	// context, in presentation order.
+	Upstream []string `json:"upstream,omitempty"`
 }
 
 // Definition describes the workflow: its ordered steps.
@@ -123,18 +127,46 @@ func Standard() Definition {
 				}},
 			},
 			{
-				State:        StateDesign,
-				Department:   "design",
-				Skill:        "design-consultation",
-				Deliverable:  "design-direction",
-				ExitCriteria: []string{"design direction approved"},
+				State:           StateDesign,
+				Department:      "design",
+				Skill:           "design-consultation",
+				Deliverable:     "design-direction",
+				RequireApproval: true,
+				ExitCriteria:    []string{"design direction documented", "ux direction agreed"},
+				Checks: []Check{{
+					Criterion: "design direction documented",
+					Kind:      CheckArtifactExists,
+					Artifact:  "design-direction",
+					Contains: []string{
+						"## UX Objectives",
+						"## User Journeys",
+						"## Information Architecture",
+						"## Screens and Interfaces",
+						"## Accessibility and Responsive Design",
+					},
+				}},
+				Upstream: []string{"brief", "specification"},
 			},
 			{
 				State:           StateArchitecture,
 				Department:      "engineering",
 				Skill:           "plan-eng-review",
+				Deliverable:     "architecture",
 				RequireApproval: true,
-				ExitCriteria:    []string{"architecture documented and validated"},
+				ExitCriteria:    []string{"architecture documented", "architecture validated"},
+				Checks: []Check{{
+					Criterion: "architecture documented",
+					Kind:      CheckArtifactExists,
+					Artifact:  "architecture",
+					Contains: []string{
+						"## System Overview",
+						"## Logical Architecture",
+						"## Data Model",
+						"## Technology Choices",
+						"## Testing Strategy",
+					},
+				}},
+				Upstream: []string{"brief", "specification", "design-direction"},
 			},
 			{
 				State:        StateDevelopment,
@@ -175,11 +207,21 @@ func Standard() Definition {
 }
 
 // DiscoverySpecification returns the v0.3 execution slice: the first two
-// steps of the standard lifecycle. Runs created by the orchestration
-// engine use this definition; completing it ends the run as completed.
+// steps of the standard lifecycle. Runs created by the v0.3 engine use
+// this definition; completing it ends the run as completed.
 func DiscoverySpecification() Definition {
 	std := Standard()
 	return Definition{Name: "discovery-specification", Steps: append([]Step(nil), std.Steps[:2]...)}
+}
+
+// DiscoveryToArchitecture returns the v0.4 execution slice: the first four
+// steps of the standard lifecycle (Discovery, Specification, Design,
+// Architecture). Runs created by the v0.4 engine use this definition;
+// completing it ends the run as completed. Runs persisted by earlier
+// versions keep their own historical definition.
+func DiscoveryToArchitecture() Definition {
+	std := Standard()
+	return Definition{Name: "discovery-to-architecture", Steps: append([]Step(nil), std.Steps[:4]...)}
 }
 
 // Transition records one executed state change.

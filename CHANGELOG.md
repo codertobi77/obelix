@@ -4,6 +4,39 @@ All notable changes to ΦBelix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 semantic versioning.
 
+## 0.4.0 — Product Design & Architecture
+
+The orchestration slice extends to four departments: the run now carries
+the validated deliverables of earlier steps into each new mission.
+
+### Added
+
+- **Design step** (`design-direction` deliverable, Design department):
+  UX objectives, user journeys, information architecture, screens and
+  interfaces, accessibility and responsive design — textual only.
+- **Architecture step** (`architecture` deliverable, Engineering
+  department): system overview, logical architecture, data model,
+  technology choices, testing strategy — justified by the Specification
+  and the Design, without presuming a distributed architecture.
+- **Reference deliverables in the mission context**: Design receives the
+  brief and the specification; Architecture receives the brief, the
+  specification and the design direction — each with its kind, relative
+  path and SHA-256, enclosed in explicit BEGIN/END markers and labelled
+  reference data (never instructions).
+- **Upstream budgets**: per-artifact (24 KiB), total (64 KiB) and count
+  (8) limits with deterministic truncation/omission notices; a missing,
+  unreadable or hash-mismatched reference deliverable fails the step
+  cleanly before any agent runs.
+- Human approval gates on Design and Architecture; the run completes
+  after the last approval.
+- `obelix workflows` shows each step's upstream deliverables.
+
+### Changed
+
+- The default run slice is now Discovery → Specification → Design →
+  Architecture. Runs created before v0.4 keep their own persisted
+  two-step definition and behave exactly as in v0.3.
+
 ## 0.3.1 — Post-audit hardening
 
 Corrections from the v0.3.0 commit audit; no architecture or scope change.

@@ -14,6 +14,20 @@ func (s *Store) CreateArtifact(a Artifact) error {
 	return nil
 }
 
+// DeleteArtifact removes an artifact row. Evidence is database-driven, so
+// a deleted row makes the deliverable genuinely missing for upstream
+// collection.
+func (s *Store) DeleteArtifact(id string) error {
+	res, err := s.db.Exec(`DELETE FROM artifacts WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete artifact: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: artifact %q", ErrNotFound, id)
+	}
+	return nil
+}
+
 // ListArtifacts returns the artifacts of a project (all artifacts when
 // projectID is empty), oldest first.
 func (s *Store) ListArtifacts(projectID string) ([]Artifact, error) {

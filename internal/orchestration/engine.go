@@ -8,6 +8,8 @@ package orchestration
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,7 +94,7 @@ func (e *Engine) Start(proj *storage.Project, goal string, noSkill bool) (*stora
 	if _, ok := e.deps.Agent(); !ok {
 		return nil, ErrNoAgent
 	}
-	def := workflow.DiscoverySpecification()
+	def := workflow.DiscoveryToArchitecture()
 	if _, _, err := e.resolveSkill(def.Steps[0], noSkill); err != nil {
 		return nil, err
 	}
@@ -406,18 +408,29 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		return nil, err
 	}
 
+	// Reference deliverables from earlier validated steps are collected
+	// and verified before the agent runs: a missing or corrupted upstream
+	// document fails the attempt cleanly, with the task recorded as
+	// failed and no agent process ever launched.
+	upstream, upstreamNotes, err := e.collectUpstream(proj, run, step)
+	if err != nil {
+		return e.failAttemptReason(proj, run, task, err.Error(), nil)
+	}
+
 	mission := BuildContext(ContextInput{
-		Project:    proj,
-		RunID:      run.ID,
-		Goal:       opts.Goal,
-		Step:       step,
-		StepIndex:  idx,
-		StepCount:  len(def.Steps),
-		Department: dep,
-		Skill:      sk,
-		SkillBody:  body,
-		Feedback:   feedback,
-		Progress:   e.progressLines(proj, run.ID),
+		Project:       proj,
+		RunID:         run.ID,
+		Goal:          opts.Goal,
+		Step:          step,
+		StepIndex:     idx,
+		StepCount:     len(def.Steps),
+		Department:    dep,
+		Skill:         sk,
+		SkillBody:     body,
+		Feedback:      feedback,
+		Upstream:      upstream,
+		UpstreamNotes: upstreamNotes,
+		Progress:      e.progressLines(proj, run.ID),
 	})
 
 	res, execErr := ag.Execute(context.Background(), agent.Request{
@@ -465,13 +478,89 @@ func (e *Engine) resolveSkill(step workflow.Step, noSkill bool) (*skill.Skill, s
 	return nil, "", &SkillUnavailableError{Skill: step.Skill, Reason: "not found in the discovered gstack installation"}
 }
 
+// collectUpstream gathers the reference deliverables an earlier validated
+// step of this run produced, in the order declared by the step. Artifacts
+// from other runs or other projects are never considered. Each document is
+// read once (the SHA-256 is computed on the read bytes and the same
+// content is rendered), verified against its recorded hash, and bounded by
+// the upstream budgets deterministically. A missing, unreadable or
+// corrupted deliverable is an error: the step fails before any agent runs.
+func (e *Engine) collectUpstream(proj *storage.Project, run *storage.WorkflowRun, step workflow.Step) ([]UpstreamDoc, []string, error) {
+	if len(step.Upstream) == 0 {
+		return nil, nil, nil
+	}
+	arts, err := e.deps.Store.ListArtifacts(proj.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list artifacts for upstream: %w", err)
+	}
+	latest := map[string]storage.Artifact{}
+	for _, a := range arts {
+		if a.RunID != run.ID {
+			continue
+		}
+		for _, kind := range step.Upstream {
+			if a.Kind != kind {
+				continue
+			}
+			if cur, ok := latest[kind]; !ok || a.CreatedAt > cur.CreatedAt {
+				latest[kind] = a
+			}
+		}
+	}
+	docs := make([]UpstreamDoc, 0, len(step.Upstream))
+	var notes []string
+	total := 0
+	for _, kind := range step.Upstream {
+		if len(docs) >= MaxUpstreamCount {
+			notes = append(notes, fmt.Sprintf("(reference deliverable %q omitted: reference count budget exhausted)", kind))
+			continue
+		}
+		a, ok := latest[kind]
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: no artifact of kind %q was produced by run %s", ErrUpstreamMissing, kind, run.ID)
+		}
+		full, err := core.ResolveWithin(proj.RootPath, a.Path)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: reference deliverable %q unreadable: %v", ErrUpstreamIntegrity, a.Path, err)
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: reference deliverable %q unreadable: %v", ErrUpstreamIntegrity, a.Path, err)
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != a.SHA256 {
+			return nil, nil, fmt.Errorf("%w: reference deliverable %q does not match its recorded sha256", ErrUpstreamIntegrity, a.Path)
+		}
+		content := string(data)
+		truncated := false
+		if int64(len(content)) > MaxUpstreamPerArtifact {
+			content = content[:MaxUpstreamPerArtifact]
+			truncated = true
+		}
+		if total+len(content) > MaxUpstreamTotal {
+			notes = append(notes, fmt.Sprintf("(reference deliverable %q omitted: total reference budget exhausted)", kind))
+			continue
+		}
+		total += len(content)
+		docs = append(docs, UpstreamDoc{Kind: kind, Path: a.Path, SHA256: a.SHA256, Content: content, Truncated: truncated})
+	}
+	return docs, notes, nil
+}
+
 // failAttempt records an unsuccessful attempt atomically: task failed,
 // run failed with the reason, events. Uncertainty is never masked as
 // success.
 func (e *Engine) failAttempt(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, res *agent.Result, execErr error) (*storage.WorkflowRun, error) {
+	return e.failAttemptReason(proj, run, task, describeAgentFailure(res, execErr), res)
+}
+
+// failAttemptReason records an unsuccessful attempt with an explicit
+// reason (agent failure, missing or corrupted upstream deliverable). A
+// non-nil res records the agent execution event; a nil res (the agent
+// never ran) does not.
+func (e *Engine) failAttemptReason(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, reason string, res *agent.Result) (*storage.WorkflowRun, error) {
 	now := e.deps.Clock()
 	nowStr := core.FormatTime(now)
-	reason := describeAgentFailure(res, execErr)
 	err := e.deps.Store.Tx(func(tx *storage.Store) error {
 		task.Status = storage.TaskFailed
 		task.UpdatedAt = nowStr

@@ -137,7 +137,7 @@ func TestApprovalGate(t *testing.T) {
 	if _, err := r.Advance(now); !errors.Is(err, ErrEvidenceRequired) {
 		t.Errorf("architecture without evidence must fail, got: %v", err)
 	}
-	if err := r.RecordEvidence(StateArchitecture, []string{"architecture validated"}); err != nil {
+	if err := r.RecordEvidence(StateArchitecture, []string{"architecture documented", "architecture validated"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Advance(now); err != nil {
@@ -207,15 +207,21 @@ func TestStandardDefinitionCoversLifecycle(t *testing.T) {
 			}
 		}
 	}
-	for _, i := range []int{0, 1, 3, 7} {
+	for _, i := range []int{0, 1, 2, 3, 7} {
 		if !def.Steps[i].RequireApproval {
 			t.Errorf("step %s must require approval", def.Steps[i].State)
 		}
 	}
-	for _, i := range []int{2, 4, 5, 6, 8} {
+	for _, i := range []int{4, 5, 6, 8} {
 		if def.Steps[i].RequireApproval {
 			t.Errorf("step %s must not require approval", def.Steps[i].State)
 		}
+	}
+	if def.Steps[2].Deliverable != "design-direction" || def.Steps[3].Deliverable != "architecture" {
+		t.Errorf("deliverables = %q, %q", def.Steps[2].Deliverable, def.Steps[3].Deliverable)
+	}
+	if len(def.Steps[2].Checks) != 1 || len(def.Steps[3].Checks) != 1 {
+		t.Errorf("design and architecture must carry a deterministic check")
 	}
 }
 
@@ -234,6 +240,37 @@ func TestDiscoverySpecificationSlice(t *testing.T) {
 	}
 	if len(def.Steps[0].Checks[0].Contains) != 2 {
 		t.Errorf("discovery check must require two sections: %+v", def.Steps[0].Checks)
+	}
+}
+
+func TestDiscoveryToArchitectureSlice(t *testing.T) {
+	def := DiscoveryToArchitecture()
+	if def.Name != "discovery-to-architecture" {
+		t.Errorf("name = %q", def.Name)
+	}
+	want := []State{StateDiscovery, StateSpecification, StateDesign, StateArchitecture}
+	if len(def.Steps) != 4 {
+		t.Fatalf("slice has %d steps, want 4", len(def.Steps))
+	}
+	for i, s := range want {
+		if def.Steps[i].State != s {
+			t.Errorf("step[%d] = %s, want %s", i, def.Steps[i].State, s)
+		}
+		if !def.Steps[i].RequireApproval {
+			t.Errorf("step %s must require approval", s)
+		}
+		if def.Steps[i].Deliverable == "" {
+			t.Errorf("step %s must declare a deliverable", s)
+		}
+	}
+	if got := def.Steps[2].Upstream; len(got) != 2 || got[0] != "brief" || got[1] != "specification" {
+		t.Errorf("design upstream = %v, want [brief specification]", got)
+	}
+	if got := def.Steps[3].Upstream; len(got) != 3 || got[2] != "design-direction" {
+		t.Errorf("architecture upstream = %v, want [brief specification design-direction]", got)
+	}
+	if def.Steps[0].Upstream != nil || def.Steps[1].Upstream != nil {
+		t.Errorf("discovery and specification must have no upstream")
 	}
 }
 

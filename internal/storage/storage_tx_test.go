@@ -244,6 +244,71 @@ func TestEvidenceIsolatedPerState(t *testing.T) {
 	}
 }
 
+// TestDeleteArtifactPreservesAuditTrail guards the audit requirement: a
+// deleted artifact row must not destroy the history needed to audit the
+// run — the artifact.saved event and the recorded evidence survive.
+func TestDeleteArtifactPreservesAuditTrail(t *testing.T) {
+	s, _ := openTestStore(t)
+	fixture := runFixture(t, s)
+
+	if err := s.CreateArtifact(Artifact{
+		ID: "art_1", ProjectID: fixture.ProjectID, RunID: fixture.ID,
+		Kind: "brief", Path: ".obelix/artifacts/discovery/brief.md",
+		SHA256: "abc", SizeBytes: 3, CreatedAt: "t",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvent(Event{
+		OccurredAt: "t", ProjectID: fixture.ProjectID, Actor: "obelix",
+		Kind: "artifact.saved", Subject: "brief",
+		Payload: `{"artifact_id":"art_1","run_id":"` + fixture.ID + `"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceEvidence(fixture.ID, "discovery", []Evidence{
+		{ID: "evd_t1", RunID: fixture.ID, State: "discovery", Criterion: "opportunity brief captured", Mechanism: "artifact_exists", Status: EvidencePassed, Detail: "brief.md", CreatedAt: "t", UpdatedAt: "t"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete the artifact row (compensation path).
+	if err := s.DeleteArtifact("art_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteArtifact("art_1"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("double delete must be ErrNotFound, got %v", err)
+	}
+
+	// The audit trail survives the deletion.
+	arts, err := s.ListArtifacts(fixture.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(arts) != 0 {
+		t.Errorf("the artifact row must be deleted, got %v", arts)
+	}
+	events, err := s.ListEvents(fixture.ProjectID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range events {
+		if e.Kind == "artifact.saved" && strings.Contains(e.Payload, "art_1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the artifact.saved event must survive the deletion: %+v", events)
+	}
+	evidence, err := s.ListEvidence(fixture.ID, "discovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evidence) != 1 || evidence[0].Status != EvidencePassed || evidence[0].Detail != "brief.md" {
+		t.Errorf("the recorded evidence must survive the deletion: %+v", evidence)
+	}
+}
+
 // runFixture stores a project and one running run for run-related tests.
 func runFixture(t *testing.T, s *Store) *WorkflowRun {
 	t.Helper()

@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -22,9 +23,10 @@ import (
 )
 
 // successScript reads the mission from stdin, stores it in $1 and emits a
-// deliverable containing every section the deterministic checks require.
+// deliverable containing every section the deterministic checks of the
+// four lifecycle steps require.
 const successScript = `cat > "$1" || exit 9
-printf '## Opportunity brief\n\nThe opportunity is real and worth building.\n\n## Objectives\n\n- objective one\n\n## Specification\n\nThe specification body.\n\n## Acceptance criteria\n\n- criterion one\n'
+printf '## Opportunity brief\n\nThe opportunity is real and worth building.\n\n## Objectives\n\n- objective one\n\n## Specification\n\nThe specification body.\n\n## Acceptance criteria\n\n- criterion one\n\n## UX Objectives\n\nA usable, accessible product.\n\n## User Journeys\n\n- signup journey\n\n## Information Architecture\n\nThree top-level areas.\n\n## Screens and Interfaces\n\nSignup, dashboard, settings.\n\n## Accessibility and Responsive Design\n\nWCAG AA, mobile first.\n\n## System Overview\n\nA modular monolith.\n\n## Logical Architecture\n\nThree layers.\n\n## Data Model\n\nUsers and projects tables.\n\n## Technology Choices\n\nGo and SQLite, justified by the spec.\n\n## Testing Strategy\n\nUnit and integration tests.\n'
 `
 
 const failScript = `cat > /dev/null
@@ -59,12 +61,17 @@ func newHarness(t *testing.T, scriptBody string, mutate func(cfg *config.Config)
 	projDir := t.TempDir()
 	captureDir := t.TempDir()
 
-	// gstack fixture: the two skills the standard lifecycle suggests.
+	// gstack fixture: the four skills the standard lifecycle suggests for
+	// the v0.4 slice.
 	gstackRoot := filepath.Join(home, "gstack-fixture")
 	writeSkill(t, filepath.Join(gstackRoot, "office-hours", "SKILL.md"),
 		"office-hours", "1.0.0", "Challenge the idea and structure the opportunity.")
 	writeSkill(t, filepath.Join(gstackRoot, "spec", "SKILL.md"),
 		"spec", "1.0.0", "Turn vague intent into a precise spec.")
+	writeSkill(t, filepath.Join(gstackRoot, "design-consultation", "SKILL.md"),
+		"design-consultation", "1.0.0", "Define the UX/UI direction for the product.")
+	writeSkill(t, filepath.Join(gstackRoot, "plan-eng-review", "SKILL.md"),
+		"plan-eng-review", "1.0.0", "Define and review the technical architecture.")
 
 	script := writeScript(t, home, "fake-agent.sh", scriptBody)
 	capturePath := filepath.Join(captureDir, "captured.md")
@@ -676,6 +683,443 @@ func TestOnApprovalRefusesForeignStep(t *testing.T) {
 	}
 }
 
+// TestFullFourStepRun walks the complete v0.4 slice: four departments,
+// four deliverables, a human approval after each step, strict ordering,
+// and completion only after the last approval.
+func TestFullFourStepRun(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+
+	for _, step := range []string{"discovery", "specification", "design", "architecture"} {
+		if run.Status != storage.RunAwaitingApproval || run.CurrentState != step {
+			t.Fatalf("step %s: run = %s/%s, want awaiting_approval/%s", step, run.Status, run.CurrentState, step)
+		}
+		approvalID := pendingApprovalID(h, run.ID)
+		updated, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", "")
+		if err != nil {
+			t.Fatalf("approve %s: %v", step, err)
+		}
+		run = updated
+		if step != "architecture" {
+			if run.Status != storage.RunPending || run.CurrentState == step {
+				t.Fatalf("after approving %s: run = %s/%s", step, run.Status, run.CurrentState)
+			}
+			run, err = h.engine.Resume(h.proj, run.ID, false)
+			if err != nil {
+				t.Fatalf("resume after %s: %v", step, err)
+			}
+		}
+	}
+	if run.Status != storage.RunCompleted || run.CurrentState != "completed" {
+		t.Fatalf("final run = %s/%s, want completed/completed", run.Status, run.CurrentState)
+	}
+	// Four deliverables, one per step.
+	arts, _ := h.store.ListArtifacts(h.proj.ID)
+	kinds := map[string]bool{}
+	for _, a := range arts {
+		if a.RunID == run.ID {
+			kinds[a.Kind] = true
+		}
+	}
+	for _, want := range []string{"brief", "specification", "design-direction", "architecture"} {
+		if !kinds[want] {
+			t.Errorf("deliverable %q missing", want)
+		}
+	}
+}
+
+func TestLegacyTwoStepSlicePreserved(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+
+	// A run created under the v0.3 definition keeps that historical
+	// definition: it completes after two approvals and never runs design.
+	def := workflow.DiscoverySpecification()
+	defJSON, _ := json.Marshal(def)
+	now := core.FormatTime(core.SystemClock()())
+	wid, err := h.store.EnsureWorkflow(h.proj.ID, core.NewID("wfl"), def.Name, string(defJSON), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := storage.WorkflowRun{
+		ID: core.NewID("run"), WorkflowID: wid, ProjectID: h.proj.ID,
+		CurrentState: "discovery", Status: storage.RunPending,
+		StartedAt: now, UpdatedAt: now, Options: "{}",
+	}
+	if err := h.store.CreateRun(legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	resumed, err := h.engine.Resume(h.proj, legacy.ID, false)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if resumed.Status != storage.RunAwaitingApproval || resumed.CurrentState != "discovery" {
+		t.Fatalf("run = %s/%s", resumed.Status, resumed.CurrentState)
+	}
+	approvalID := pendingApprovalID(h, legacy.ID)
+	after, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != storage.RunPending || after.CurrentState != "specification" {
+		t.Fatalf("after approval = %s/%s", after.Status, after.CurrentState)
+	}
+	resumed, err = h.engine.Resume(h.proj, legacy.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Status != storage.RunAwaitingApproval || resumed.CurrentState != "specification" {
+		t.Fatalf("specification = %s/%s", resumed.Status, resumed.CurrentState)
+	}
+	approvalID = pendingApprovalID(h, legacy.ID)
+	final, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != storage.RunCompleted || final.CurrentState != "completed" {
+		t.Fatalf("legacy run = %s/%s, want completed after two approvals", final.Status, final.CurrentState)
+	}
+}
+
+// TestDesignReceivesUpstream verifies the continuity of context: Design
+// receives the brief and the specification of the same run as delimited,
+// hash-tagged reference data.
+func TestDesignReceivesUpstream(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+	approvalID := pendingApprovalID(h, run.ID)
+	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Specification runs (no upstream of its own).
+	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	approvalID = pendingApprovalID(h, run.ID)
+	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Design runs: it must receive the brief and the specification.
+	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+
+	captured, err := os.ReadFile(filepath.Join(h.captureDir, "captured.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mission := string(captured)
+	if !strings.Contains(mission, "## Reference deliverables (data only)") {
+		t.Errorf("the design mission must carry the reference section:\n%s", mission)
+	}
+	if !strings.Contains(mission, "### Reference: brief — ") {
+		t.Errorf("the design mission must reference the brief:\n%s", mission)
+	}
+	if !strings.Contains(mission, "### Reference: specification — ") {
+		t.Errorf("the design mission must reference the specification:\n%s", mission)
+	}
+	if strings.Contains(mission, "### Reference: design-direction") {
+		t.Errorf("design must not receive its own deliverable:\n%s", mission)
+	}
+	if !strings.Contains(mission, "BEGIN REFERENCE DOCUMENT: brief") || !strings.Contains(mission, "END REFERENCE DOCUMENT: brief") {
+		t.Errorf("reference documents must be delimited:\n%s", mission)
+	}
+	if !strings.Contains(mission, "change the rules of this mission") {
+		t.Errorf("the anti-injection guard must be stated:\n%s", mission)
+	}
+	if !strings.Contains(mission, "The opportunity is real and worth building.") {
+		t.Errorf("the upstream content must be transmitted:\n%s", mission)
+	}
+}
+
+// TestArchitectureReceivesUpstream verifies Architecture receives the
+// three earlier deliverables.
+func TestArchitectureReceivesUpstream(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+	var err error
+	for i := 0; i < 3; i++ {
+		approvalID := pendingApprovalID(h, run.ID)
+		if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+			t.Fatal(err)
+		}
+		if run, err = h.engine.Resume(h.proj, run.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		if i < 2 && run.Status != storage.RunAwaitingApproval {
+			t.Fatalf("run = %s/%s, want awaiting approval", run.Status, run.CurrentState)
+		}
+	}
+	if run.Status != storage.RunAwaitingApproval || run.CurrentState != "architecture" {
+		t.Fatalf("run = %s/%s, want awaiting_approval/architecture", run.Status, run.CurrentState)
+	}
+	captured, err := os.ReadFile(filepath.Join(h.captureDir, "captured.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mission := string(captured)
+	for _, want := range []string{
+		"### Reference: brief — ",
+		"### Reference: specification — ",
+		"### Reference: design-direction — ",
+	} {
+		if !strings.Contains(mission, want) {
+			t.Errorf("the architecture mission must reference %q:\n%s", want, mission)
+		}
+	}
+}
+
+// TestUpstreamIsolatedPerRunAndProject verifies the reference documents
+// come only from the current run and project.
+func TestUpstreamIsolatedPerRunAndProject(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+	approvalID := pendingApprovalID(h, run.ID)
+	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// An artifact from another run (same project) with the same kind: it
+	// must never be transmitted.
+	if err := h.store.CreateArtifact(storage.Artifact{
+		ID: core.NewID("art"), ProjectID: run.ProjectID, RunID: "run_other",
+		Kind: "specification", Path: ".obelix/artifacts/specification/other.md",
+		SHA256: "x", SizeBytes: 1, CreatedAt: "t",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// An artifact from another project pointing at our run ID: filtered
+	// out by the project scope.
+	if err := h.store.CreateProject(storage.Project{
+		ID: "prj_other", Name: "other", RootPath: "/tmp/other", CreatedAt: "t", UpdatedAt: "t",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.CreateArtifact(storage.Artifact{
+		ID: core.NewID("art"), ProjectID: "prj_other", RunID: run.ID,
+		Kind: "specification", Path: ".obelix/artifacts/specification/foreign.md",
+		SHA256: "x", SizeBytes: 1, CreatedAt: "t",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	approvalID = pendingApprovalID(h, run.ID)
+	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Design has upstream: the foreign artifacts must not leak into its
+	// mission.
+	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	captured, err := os.ReadFile(filepath.Join(h.captureDir, "captured.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mission := string(captured)
+	if strings.Contains(mission, "other.md") || strings.Contains(mission, "foreign.md") {
+		t.Errorf("foreign artifacts must not be transmitted:\n%s", mission)
+	}
+	if !strings.Contains(mission, "### Reference: specification — ") {
+		t.Errorf("the run's own specification must be transmitted:\n%s", mission)
+	}
+}
+
+// TestUpstreamIntegrityFailsBeforeAgent verifies the integrity check: a
+// reference document altered on disk fails the attempt before any agent
+// runs.
+func TestUpstreamIntegrityFailsBeforeAgent(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+	approvalID := pendingApprovalID(h, run.ID)
+	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	approvalID = pendingApprovalID(h, run.ID)
+	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+	pending := mustGetRun(h, run.ID)
+	if pending.Status != storage.RunPending || pending.CurrentState != "design" {
+		t.Fatalf("run = %s/%s, want pending/design", pending.Status, pending.CurrentState)
+	}
+
+	// Tamper with the recorded brief after its approval.
+	arts, _ := h.store.ListArtifacts(h.proj.ID)
+	var briefPath string
+	for _, a := range arts {
+		if a.Kind == "brief" && a.RunID == run.ID {
+			briefPath = filepath.Join(h.projDir, a.Path)
+		}
+	}
+	if briefPath == "" {
+		t.Fatal("brief artifact not found")
+	}
+	if err := os.WriteFile(briefPath, []byte("tampered content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	eventsBefore := countAgentEvents(h, run.ID)
+	failed, err := h.engine.Resume(h.proj, run.ID, false)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if failed.Status != storage.RunFailed || !strings.Contains(failed.Error, "sha256") {
+		t.Fatalf("run = %s/%q, want failed on integrity", failed.Status, failed.Error)
+	}
+	// The agent never ran for this attempt.
+	if countAgentEvents(h, run.ID) != eventsBefore {
+		t.Errorf("the tampered attempt must not run the agent")
+	}
+}
+
+func countAgentEvents(h *harness, runID string) int {
+	n := 0
+	for _, e := range runEvents(h, runID) {
+		if e.Kind == "agent.executed" {
+			n++
+		}
+	}
+	return n
+}
+
+// TestUpstreamMissingFailsBeforeAgent verifies a missing reference file
+// fails the attempt cleanly, without launching the agent.
+func TestUpstreamMissingFailsBeforeAgent(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+	approvalID := pendingApprovalID(h, run.ID)
+	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	approvalID = pendingApprovalID(h, run.ID)
+	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+	arts, _ := h.store.ListArtifacts(h.proj.ID)
+	for _, a := range arts {
+		if a.Kind == "brief" && a.RunID == run.ID {
+			if err := os.Remove(filepath.Join(h.projDir, a.Path)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	failed, err := h.engine.Resume(h.proj, run.ID, false)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if failed.Status != storage.RunFailed || !strings.Contains(failed.Error, "unreadable") {
+		t.Fatalf("run = %s/%q, want failed on unreadable upstream", failed.Status, failed.Error)
+	}
+
+	// A removed artifact ROW (not just the file) is a genuinely missing
+	// upstream deliverable.
+	h2 := newHarness(t, successScript, nil)
+	run2 := mustStart(h2, false)
+	approvalID2 := pendingApprovalID(h2, run2.ID)
+	if _, err := h2.engine.OnApprovalDecided(approvalID2, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h2.engine.Resume(h2.proj, run2.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	approvalID2 = pendingApprovalID(h2, run2.ID)
+	if _, err := h2.engine.OnApprovalDecided(approvalID2, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h2.store.ListArtifacts(run2.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range rows {
+		if a.RunID == run2.ID && a.Kind == "brief" {
+			if err := h2.store.DeleteArtifact(a.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	failed2, err := h2.engine.Resume(h2.proj, run2.ID, false)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if failed2.Status != storage.RunFailed || !strings.Contains(failed2.Error, "no artifact of kind") {
+		t.Fatalf("run = %s/%q, want failed on missing upstream", failed2.Status, failed2.Error)
+	}
+}
+
+// TestApprovalDoesNotBlessTamperedArtifact verifies that a human approval
+// cannot validate an artifact whose integrity changed after its checks: the
+// approval promotes the human evidence, but Architecture's collection
+// independently rejects the modified reference deliverable before any
+// agent runs.
+func TestApprovalDoesNotBlessTamperedArtifact(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+	// Approve discovery and specification: the run waits on Design.
+	approvalID := pendingApprovalID(h, run.ID)
+	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	approvalID = pendingApprovalID(h, run.ID)
+	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Design runs: its deterministic checks pass on the design-direction
+	// artifact, then the artifact is tampered BEFORE the human approves.
+	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	approvalID = pendingApprovalID(h, run.ID)
+	arts, _ := h.store.ListArtifacts(h.proj.ID)
+	for _, a := range arts {
+		if a.Kind == "design-direction" && a.RunID == run.ID {
+			if err := os.WriteFile(filepath.Join(h.projDir, a.Path), []byte("tampered design direction\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// The approval records the human decision, but it does not bless the
+	// modified artifact: Architecture's collection must reject it.
+	updated, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != storage.RunPending || updated.CurrentState != "architecture" {
+		t.Fatalf("after approval = %s/%s, want pending/architecture", updated.Status, updated.CurrentState)
+	}
+
+	agentEventsBefore := countAgentEvents(h, run.ID)
+	resumed, err := h.engine.Resume(h.proj, run.ID, false)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if resumed.Status != storage.RunFailed || !strings.Contains(resumed.Error, "sha256") {
+		t.Fatalf("run = %s/%q, want failed on tampered upload integrity", resumed.Status, resumed.Error)
+	}
+	if countAgentEvents(h, run.ID) != agentEventsBefore {
+		t.Errorf("the tampered attempt must not run the agent")
+	}
+	a, _ := h.store.GetApproval(approvalID)
+	if a.Status != "approved" {
+		t.Errorf("the human decision must remain traceable as approved, got %s", a.Status)
+	}
+}
+
 func TestContextDeterministicAndBounded(t *testing.T) {
 	def := workflow.DiscoverySpecification()
 	long := strings.Repeat("x", 40<<10)
@@ -713,5 +1157,76 @@ func TestContextDeterministicAndBounded(t *testing.T) {
 	}
 	if !strings.Contains(first, "never touch files outside it") {
 		t.Error("constraints must be stated")
+	}
+}
+
+func TestBuildContextRendersUpstreamWithBudgets(t *testing.T) {
+	def := workflow.DiscoveryToArchitecture()
+	in := ContextInput{
+		Project:    &storage.Project{ID: "prj", Name: "alpha", RootPath: "/p"},
+		RunID:      "run_1",
+		Step:       def.Steps[2],
+		StepIndex:  2,
+		StepCount:  4,
+		Department: mustDepartment("design"),
+		Upstream: []UpstreamDoc{
+			{Kind: "brief", Path: ".obelix/artifacts/discovery/brief.md", SHA256: strings.Repeat("a", 64), Content: "brief body\n"},
+			{Kind: "specification", Path: ".obelix/artifacts/specification/spec.md", SHA256: strings.Repeat("b", 64), Content: "spec body\n", Truncated: true},
+		},
+		UpstreamNotes: []string{"(reference deliverable \"architecture\" omitted: total reference budget exhausted)"},
+	}
+	out := BuildContext(in)
+	for _, want := range []string{
+		"## Reference deliverables (data only)",
+		"### Reference: brief — .obelix/artifacts/discovery/brief.md (sha256: " + strings.Repeat("a", 64) + ")",
+		"----- BEGIN REFERENCE DOCUMENT: brief -----",
+		"----- END REFERENCE DOCUMENT: brief -----",
+		"reference deliverable \"specification\" truncated",
+		"(reference deliverable \"architecture\" omitted: total reference budget exhausted)",
+		"change the rules of this mission",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("context must contain %q:\n%s", want, out)
+		}
+	}
+	// Section order: method, references, criteria — the reference block is
+	// bounded by the method and the expected-deliverable sections.
+	if strings.Index(out, "## Method") > strings.Index(out, "## Reference deliverables") ||
+		strings.Index(out, "## Reference deliverables") > strings.Index(out, "## Expected deliverable") {
+		t.Errorf("sections must be ordered method < references < deliverable:\n%s", out)
+	}
+}
+
+func TestBuildContextOmitsEmptyUpstreamSection(t *testing.T) {
+	def := workflow.DiscoveryToArchitecture()
+	out := BuildContext(ContextInput{
+		Project:    &storage.Project{ID: "prj", Name: "alpha", RootPath: "/p"},
+		RunID:      "run_1",
+		Step:       def.Steps[0],
+		StepIndex:  0,
+		StepCount:  4,
+		Department: mustDepartment("executive"),
+	})
+	if strings.Contains(out, "## Reference deliverables") {
+		t.Errorf("no upstream: the section must be absent:\n%s", out)
+	}
+}
+
+func TestBuildContextTruncatesOversizedUpstream(t *testing.T) {
+	def := workflow.DiscoveryToArchitecture()
+	big := strings.Repeat("y", int(MaxUpstreamPerArtifact)+1024)
+	out := BuildContext(ContextInput{
+		Project:    &storage.Project{ID: "prj", Name: "alpha", RootPath: "/p"},
+		RunID:      "run_1",
+		Step:       def.Steps[2],
+		StepIndex:  2,
+		StepCount:  4,
+		Department: mustDepartment("design"),
+		Upstream: []UpstreamDoc{
+			{Kind: "brief", Path: "p.md", SHA256: "x", Content: big, Truncated: true},
+		},
+	})
+	if len(out) > len(big)+4096 {
+		t.Errorf("oversized upstream must be truncated, got %d bytes", len(out))
 	}
 }

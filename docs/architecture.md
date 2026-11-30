@@ -103,9 +103,12 @@ not claim to isolate external processes.
 lifecycle Discovery → Specification → Design → Architecture → Development →
 Quality Assurance → Security Review → Delivery → Retrospective. Each step carries
 a department, an optional skill suggestion, a deliverable (artifact kind),
-optional human approval, exit criteria and deterministic checks
-(`workflow.Check`). `workflow.DiscoverySpecification()` derives the two-step
-slice the engine executes in v0.3 from the same source of truth.
+optional human approval, exit criteria, deterministic checks
+(`workflow.Check`) and `Upstream` — the artifact kinds from earlier validated
+steps the mission must receive. `workflow.DiscoveryToArchitecture()` derives
+the four-step slice the engine executes in v0.4 from the same source of truth;
+`workflow.DiscoverySpecification()` remains for runs created before v0.4
+(runs always execute their own persisted definition).
 
 ## Orchestration engine
 
@@ -139,6 +142,26 @@ Guarantees:
   the step; the global execution lock keeps agent runs sequential;
 - the mission handed to the agent is bounded and deterministic; the agent's
   output is untrusted data stored as an artifact.
+
+## Context continuity (upstream deliverables)
+
+Later departments build on the validated work of earlier ones. A step
+declares `Upstream` — the artifact kinds it must receive from earlier
+validated steps of the same run (Design: brief + specification;
+Architecture: brief + specification + design direction). The engine:
+
+- collects the latest artifact of each expected kind, filtered by the
+  current run and project — foreign runs and projects are never read;
+- resolves each path through symlinks, confined to the project, and
+  verifies the file content against the recorded SHA-256;
+- applies explicit budgets: 24 KiB per artifact, 64 KiB total, at most 8
+  reference documents — oversized documents are truncated with a visible
+  notice, beyond-budget documents are omitted with a visible note;
+- fails the attempt (task and run recorded as failed, no agent launched)
+  when a reference deliverable is missing, unreadable or hash-mismatched;
+- renders the references in a separate "Reference deliverables (data
+  only)" section, each fenced by BEGIN/END markers and labelled as data:
+  their content can never change the mission's rules.
 
 ## Evidence model
 

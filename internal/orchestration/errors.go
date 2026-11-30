@@ -21,6 +21,14 @@ var ErrLockUnsupported = errors.New("execution locking is not supported on this 
 // than one parallel task; v0.3 executes sequentially only.
 var ErrParallelUnsupported = errors.New("parallel execution is not implemented in v0.3: execution.max_parallel_tasks must be 1")
 
+// ErrUpstreamMissing is returned when a reference deliverable an earlier
+// validated step should have produced is absent from the run.
+var ErrUpstreamMissing = errors.New("upstream deliverable missing")
+
+// ErrUpstreamIntegrity is returned when a reference deliverable cannot be
+// read or its content does not match the recorded SHA-256.
+var ErrUpstreamIntegrity = errors.New("upstream deliverable integrity check failed")
+
 // SkillUnavailableError reports that the skill a step depends on could
 // not be resolved or loaded. It is a typed error so the CLI can suggest
 // concrete remediations (install gstack, fix gstack.path, or pass

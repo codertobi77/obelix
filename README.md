@@ -6,16 +6,19 @@
 
 ΦBelix is a terminal-driven agency for building SaaS products. It organizes the work
 like a real software agency would, drives external coding agents as managed
-processes, and keeps a traceable memory of everything that happens. Its v0.3
-orchestration engine runs the first real path — Discovery → Specification — from a
-terminal command to a human-validated deliverable; the scope section at the bottom
-states exactly what is operational today.
+processes, and keeps a traceable memory of everything that happens. Its v0.4
+orchestration engine runs the first real chain — Discovery → Specification →
+Design → Architecture — where each department builds on the validated
+deliverables of the previous ones, from a terminal command to human-validated
+design and architecture; the scope section at the bottom states exactly what is
+operational today.
 
 ΦBelix is **not** a wrapper around a coding agent. It is the organization layer on top:
 
 - six specialized departments (Executive, Product, Design, Engineering, Quality & Security, Operations),
-- an orchestration engine executing the Discovery → Specification path: bounded mission
-  context, external agent, artifacts, deterministic evidence checks, two human approvals,
+- an orchestration engine executing the Discovery → Specification → Design →
+  Architecture path: bounded mission context, reference deliverables from earlier
+  steps, external agent, artifacts, deterministic evidence checks, four human approvals,
 - an explicit product lifecycle — discovery, specification, design, architecture,
   development, quality assurance, security review, delivery, retrospective — modeled
   as a state machine with approval and evidence gates,
@@ -162,6 +165,13 @@ obelix approvals approve <approval-id> --by me
 obelix run resume <run-id>
 obelix approvals approve <approval-id> --by me
 
+# Design, then Architecture — each mission carries the validated
+# deliverables of the earlier steps as reference data
+obelix run resume <run-id>
+obelix approvals approve <approval-id> --by me
+obelix run resume <run-id>
+obelix approvals approve <approval-id> --by me
+
 # inspect everything, at any time, even after closing the terminal
 obelix run show <run-id>
 ```
@@ -171,6 +181,10 @@ What the engine guarantees:
 - the agent receives a **bounded, deterministic mission** (project, goal,
   step, department role, skill instructions, expected deliverable, exit
   criteria, revision feedback) — never a database dump;
+- later departments receive the **validated deliverables of earlier steps**
+  as fenced reference data (kind, relative path, SHA-256, content within
+  explicit budgets) — data, not instructions; a missing, unreadable or
+  hash-mismatched reference fails the step before any agent runs;
 - the agent's output is stored verbatim as an artifact and **verified**:
   stating "done" proves nothing, and echoing the requirements proves nothing
   either — required section headers must appear as real headings;
@@ -228,7 +242,7 @@ skill files itself.
 
 ## What works today, what comes next
 
-**Available in v0.3** (nothing here is simulated):
+**Available in v0.4** (nothing here is simulated):
 
 - modular Go architecture, compiling binary, full CLI,
 - workspace + project initialization, idempotent,
@@ -237,8 +251,11 @@ skill files itself.
 - SQLite persistence with versioned migrations (projects, workflows, runs, tasks,
   agents, approvals, artifacts, evidence, events) and transactional state changes,
 - **the orchestration engine**: `run start discovery` → mission context → external
-  agent → artifact → deterministic evidence → human approval, then the same for
-  Specification, ending the run as `completed`,
+  agent → artifact → deterministic evidence → human approval, repeated through
+  Specification, Design and Architecture, ending the run as `completed`,
+- **context continuity**: Design receives the brief and the specification,
+  Architecture receives the brief, the specification and the design direction —
+  as hash-verified, budget-bounded reference data fenced off from instructions,
 - **approval CLI**: list, inspect (criteria, checks, evidence), approve, reject
   with revision feedback applied on the next attempt,
 - **crash-safe recovery**: per-run lock plus owner token, interrupted-run
@@ -246,14 +263,16 @@ skill files itself.
   sequential machine-wide,
 - dynamic gstack discovery, SKILL.md metadata and instruction loading,
 - provider-agnostic agent abstraction with a hardened generic adapter,
-- the six departments and the full lifecycle definition (nine steps with gates
-  and checks),
+- the six departments and the full lifecycle definition (nine steps with gates,
+  checks and upstream deliverables),
 - the optional TUI dashboard.
 
 **Not yet implemented (do not expect it):**
 
-- workflow steps beyond Specification (design → retrospective are modeled in the
-  lifecycle but the engine executes the two-step slice only),
+- workflow steps beyond Architecture (development → retrospective are modeled in
+  the lifecycle but the engine executes the four-step slice only),
+- code generation of any kind — ΦBelix stops at validated design and
+  architecture documents,
 - check kinds beyond `artifact_exists` — a check already requires the
   deliverable and specific sections; richer validators (structure, links,
   lint-like gates) arrive with later steps,
@@ -261,6 +280,8 @@ skill files itself.
   refused with an explicit error),
 - automatic deployment, publishing or destructive operations (always gated by
   human approvals),
+- visual prototypes, HTML/CSS generation or Figma integration (the design
+  deliverable is textual),
 - graceful in-process shutdown on Ctrl-C during a step (the crash-safe
   recovery covers it),
 - Windows support for run execution locks (unix only; the engine refuses to

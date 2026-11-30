@@ -345,12 +345,14 @@ func newWorkflowsCmd(a *app.App, out io.Writer) *cobra.Command {
 			}
 			fmt.Fprintf(out, "workflow %q — %d steps\n\n", def.Name, len(def.Steps))
 			for i, s := range def.Steps {
-				approval := ""
+				fmt.Fprintf(out, "  %d. %s — department: %s, skill: %s, deliverable: %s", i+1, s.State, s.Department, orDashStr(s.Skill), orDashStr(s.Deliverable))
 				if s.RequireApproval {
-					approval = " [approval required]"
+					fmt.Fprint(out, " [approval required]")
 				}
-				fmt.Fprintf(out, "  %d. %s — department: %s, skill: %s, deliverable: %s%s\n",
-					i+1, s.State, s.Department, orDashStr(s.Skill), orDashStr(s.Deliverable), approval)
+				if len(s.Upstream) > 0 {
+					fmt.Fprintf(out, " [upstream: %s]", strings.Join(s.Upstream, ", "))
+				}
+				fmt.Fprintln(out)
 				if len(s.ExitCriteria) > 0 {
 					fmt.Fprintf(out, "     exit criteria:\n")
 					for _, c := range s.ExitCriteria {

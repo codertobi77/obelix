@@ -10,9 +10,10 @@ import (
 )
 
 // fakeAgentScript reads the mission from stdin, stores it in $1 and emits
-// a deliverable containing every section the deterministic checks require.
+// a deliverable containing every section the deterministic checks of the
+// four lifecycle steps require.
 const fakeAgentScript = `cat > "$1" || exit 9
-printf '## Opportunity brief\n\nThe opportunity is real and worth building.\n\n## Objectives\n\n- objective one\n\n## Specification\n\nThe specification body.\n\n## Acceptance criteria\n\n- criterion one\n'
+printf '## Opportunity brief\n\nThe opportunity is real and worth building.\n\n## Objectives\n\n- objective one\n\n## Specification\n\nThe specification body.\n\n## Acceptance criteria\n\n- criterion one\n\n## UX Objectives\n\nA usable, accessible product.\n\n## User Journeys\n\n- signup journey\n\n## Information Architecture\n\nThree top-level areas.\n\n## Screens and Interfaces\n\nSignup, dashboard, settings.\n\n## Accessibility and Responsive Design\n\nWCAG AA, mobile first.\n\n## System Overview\n\nA modular monolith.\n\n## Logical Architecture\n\nThree layers.\n\n## Data Model\n\nUsers and projects tables.\n\n## Technology Choices\n\nGo and SQLite, justified by the spec.\n\n## Testing Strategy\n\nUnit and integration tests.\n'
 `
 
 // runFixtureConfig writes the global configuration pointing at a fixture
@@ -21,8 +22,10 @@ func runFixtureConfig(t *testing.T, home, scriptBody string) string {
 	t.Helper()
 	gstackRoot := filepath.Join(t.TempDir(), "gstack")
 	for name, desc := range map[string]string{
-		"office-hours": "Challenge the idea and structure the opportunity.",
-		"spec":         "Turn vague intent into a precise spec.",
+		"office-hours":        "Challenge the idea and structure the opportunity.",
+		"spec":                "Turn vague intent into a precise spec.",
+		"design-consultation": "Define the UX/UI direction for the product.",
+		"plan-eng-review":     "Define and review the technical architecture.",
 	} {
 		dir := filepath.Join(gstackRoot, name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -167,8 +170,44 @@ func TestVerticalSlice(t *testing.T) {
 		t.Fatal("the second gate must be a distinct approval")
 	}
 	afterApprove2 := decideApproval(t, cfg, approvalID2, true, "tobi", "")
-	if afterApprove2.Status != "completed" || afterApprove2.CurrentState != "completed" {
-		t.Fatalf("after approval 2 = %s/%s, want completed/completed", afterApprove2.Status, afterApprove2.CurrentState)
+	if afterApprove2.Status != "pending" || afterApprove2.CurrentState != "design" {
+		t.Fatalf("after approval 2 = %s/%s, want pending/design", afterApprove2.Status, afterApprove2.CurrentState)
+	}
+
+	// Design step: third approval.
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("design resume exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var afterDesign runJSON
+	if err := json.Unmarshal([]byte(out), &afterDesign); err != nil {
+		t.Fatalf("invalid design resume json: %v\n%s", err, out)
+	}
+	if afterDesign.Status != "awaiting_approval" || afterDesign.CurrentState != "design" {
+		t.Fatalf("after design = %s/%s, want awaiting_approval/design", afterDesign.Status, afterDesign.CurrentState)
+	}
+	approvalID3 := pendingApprovalIDFromCLI(t, cfg)
+	afterApprove3 := decideApproval(t, cfg, approvalID3, true, "tobi", "")
+	if afterApprove3.Status != "pending" || afterApprove3.CurrentState != "architecture" {
+		t.Fatalf("after approval 3 = %s/%s, want pending/architecture", afterApprove3.Status, afterApprove3.CurrentState)
+	}
+
+	// Architecture step: fourth and final approval.
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("architecture resume exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var afterArchitecture runJSON
+	if err := json.Unmarshal([]byte(out), &afterArchitecture); err != nil {
+		t.Fatalf("invalid architecture resume json: %v\n%s", err, out)
+	}
+	if afterArchitecture.Status != "awaiting_approval" || afterArchitecture.CurrentState != "architecture" {
+		t.Fatalf("after architecture = %s/%s, want awaiting_approval/architecture", afterArchitecture.Status, afterArchitecture.CurrentState)
+	}
+	approvalID4 := pendingApprovalIDFromCLI(t, cfg)
+	afterApprove4 := decideApproval(t, cfg, approvalID4, true, "tobi", "")
+	if afterApprove4.Status != "completed" || afterApprove4.CurrentState != "completed" {
+		t.Fatalf("after approval 4 = %s/%s, want completed/completed", afterApprove4.Status, afterApprove4.CurrentState)
 	}
 
 	// 11-12. state is persisted: a fresh invocation (new process state)
@@ -198,18 +237,23 @@ func TestVerticalSlice(t *testing.T) {
 	if show.Run.Status != "completed" {
 		t.Errorf("persisted run status = %s, want completed", show.Run.Status)
 	}
-	if len(show.Tasks) != 2 || show.Tasks[0].Status != "done" || show.Tasks[1].Status != "done" {
-		t.Errorf("tasks = %+v", show.Tasks)
+	if len(show.Tasks) != 4 {
+		t.Errorf("tasks = %+v, want one per step", show.Tasks)
 	}
-	if len(show.Approvals) != 2 {
-		t.Errorf("approvals = %+v, want two decisions", show.Approvals)
+	for _, tsk := range show.Tasks {
+		if tsk.Status != "done" {
+			t.Errorf("task %s = %s, want done", tsk.Step, tsk.Status)
+		}
+	}
+	if len(show.Approvals) != 4 {
+		t.Errorf("approvals = %+v, want four decisions", show.Approvals)
 	}
 	for _, ap := range show.Approvals {
 		if ap.Status != "approved" {
 			t.Errorf("approval %s = %s, want approved", ap.ID, ap.Status)
 		}
 	}
-	if len(show.Artifacts) != 2 {
+	if len(show.Artifacts) != 4 {
 		t.Errorf("artifacts = %+v, want one per step", show.Artifacts)
 	}
 	// The artifact files really exist inside the project.
