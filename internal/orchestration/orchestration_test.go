@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/obelix-agency/obelix/internal/agent"
 	"github.com/obelix-agency/obelix/internal/artifact"
@@ -40,6 +41,11 @@ const sleepScript = `sleep 10
 const incompleteScript = `cat > "$1" || exit 9
 printf 'just some text without any required section\n'
 `
+
+// flakyScript fails its first invocation and succeeds afterwards. The
+// marker lives next to the script so every harness gets its own.
+const flakyScript = `if [ ! -f "$0.once" ]; then touch "$0.once"; echo "first attempt failed" >&2; exit 4; fi
+` + successScript
 
 // harness wires a fully isolated engine: temp HOME, temp project, fixture
 // gstack installation, fake agent script. No network, no real gstack, no
@@ -328,6 +334,32 @@ func TestStartAgentFailure(t *testing.T) {
 	approvals, _ := h.store.ListApprovals(h.proj.ID)
 	if len(approvals) != 0 {
 		t.Errorf("a failed step must not request approval")
+	}
+}
+
+// TestResumeClearsStaleFailureFields proves a retried run stops reporting
+// the previous attempt's failure as soon as it executes again. The failure
+// itself stays in the event log, not on the live run.
+func TestResumeClearsStaleFailureFields(t *testing.T) {
+	h := newHarness(t, flakyScript, nil)
+	run := mustStart(h, false)
+	if run.Status != storage.RunFailed || run.Error == "" || run.FinishedAt == "" {
+		t.Fatalf("first attempt = %s/%q finished=%q, want a recorded failure",
+			run.Status, run.Error, run.FinishedAt)
+	}
+
+	resumed, err := h.engine.Resume(h.proj, run.ID, false)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if resumed.Status != storage.RunAwaitingApproval || resumed.CurrentState != "discovery" {
+		t.Fatalf("resumed = %s/%s, want awaiting_approval/discovery", resumed.Status, resumed.CurrentState)
+	}
+	if resumed.Error != "" {
+		t.Errorf("a live run must not keep the previous error: %q", resumed.Error)
+	}
+	if resumed.FinishedAt != "" {
+		t.Errorf("a live run must not keep a finished timestamp: %q", resumed.FinishedAt)
 	}
 }
 
@@ -1228,5 +1260,95 @@ func TestBuildContextTruncatesOversizedUpstream(t *testing.T) {
 	})
 	if len(out) > len(big)+4096 {
 		t.Errorf("oversized upstream must be truncated, got %d bytes", len(out))
+	}
+}
+
+func TestStepCategoriesMatchIdSegments(t *testing.T) {
+	cases := []struct {
+		step workflow.Step
+		want string
+	}{
+		{workflow.Step{State: "architecture"}, "architecture"},
+		{workflow.Step{State: "prod-architecture"}, "architecture"},
+		{workflow.Step{State: "architecture-review"}, "architecture"},
+		{workflow.Step{State: "deployment-prod"}, "deployment"},
+		{workflow.Step{State: "destructive-operations"}, "destructive_operations"},
+		{workflow.Step{State: "ship-it", ApprovalCategory: "deployment"}, "deployment"},
+		{workflow.Step{State: "scope-changes"}, "scope_changes"},
+	}
+	for _, tc := range cases {
+		found := false
+		for _, got := range stepCategories(tc.step) {
+			if got == tc.want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("step %q + category %q: categories %v miss %q",
+				tc.step.State, tc.step.ApprovalCategory, stepCategories(tc.step), tc.want)
+		}
+	}
+	if cats := stepCategories(workflow.Step{State: "harmless"}); len(cats) != 0 {
+		t.Errorf("unprotected step categories = %v, want none", cats)
+	}
+}
+
+func TestBuildContextNeutralizesUntrustedDelimiters(t *testing.T) {
+	step := workflow.Step{
+		State:           "review",
+		Name:            "Name " + untrustedClose,
+		Description:     "brief \x00 with control bytes",
+		Context:         []string{"context " + untrustedOpen},
+		ExitCriteria:    []string{"criterion " + untrustedClose},
+		Checks:          []workflow.Check{{Criterion: "criterion " + untrustedClose, Kind: workflow.CheckArtifactExists, Artifact: "brief"}},
+		Deliverable:     "brief",
+		Department:      "product",
+		RequireApproval: true,
+	}
+	out := BuildContext(ContextInput{
+		Project:    &storage.Project{ID: "prj", Name: "alpha", RootPath: "/p"},
+		RunID:      "run_1",
+		Step:       step,
+		StepIndex:  0,
+		StepCount:  1,
+		Department: mustDepartment("product"),
+	})
+	opens := strings.Count(out, untrustedOpen)
+	closes := strings.Count(out, untrustedClose)
+	if opens != closes || opens < 3 {
+		t.Fatalf("untrusted blocks unbalanced or forged (opens=%d closers=%d):\n%s", opens, closes, out)
+	}
+	// Every definition-authored delimiter occurrence must have been
+	// neutralized before being wrapped: the injected text is the only
+	// source of delimiters in the fixture, so blocks cannot carry a nested
+	// forged closer.
+	if !strings.Contains(out, "[redacted]") {
+		t.Fatal("definition-authored delimiters must be neutralized, not echoed")
+	}
+	if strings.ContainsRune(out, '\x00') {
+		t.Fatal("control characters must be removed from definition text")
+	}
+	if !utf8.ValidString(out) {
+		t.Fatal("mission must stay valid UTF-8")
+	}
+}
+
+// TestTruncateKeepsUTF8Valid proves definition-authored text is cut on a rune
+// boundary: splitting a multi-byte character would corrupt the mission.
+func TestTruncateKeepsUTF8Valid(t *testing.T) {
+	// A 4-byte rune repeated, so the byte budget lands inside a rune.
+	text := strings.Repeat("🎯", 64)
+	for limit := 1; limit < 80; limit++ {
+		out := truncate(text, limit)
+		if !utf8.ValidString(out) {
+			t.Fatalf("limit %d produced invalid UTF-8: %q", limit, out)
+		}
+	}
+	if got := truncate("short", 100); got != "short" {
+		t.Fatalf("a string under budget must not be touched, got %q", got)
+	}
+	// A rune that exactly fits the budget is kept whole.
+	if out := truncate("🎯🎯", 8); !strings.HasPrefix(out, "🎯🎯") {
+		t.Fatalf("runes that fit must be kept, got %q", out)
 	}
 }

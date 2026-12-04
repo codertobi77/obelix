@@ -1,306 +1,275 @@
 # ΦBelix
 
-`golang` `go` `cli` `tui` `ai-agents` `agent-orchestration` `gstack` `saas-builder` `developer-tools` `open-source` `automation` `software-engineering`
+**A local-first orchestration layer for AI coding agents.**
 
-**Your AI-powered SaaS development agency. From idea to production, right from your terminal.**
+ΦBelix turns a coding-agent CLI into a traceable delivery workflow. It organizes work into specialized departments, hands each agent a bounded mission, verifies the resulting artifacts, and records the evidence and human approvals in SQLite.
 
-ΦBelix is a terminal-driven agency for building SaaS products. It organizes the work
-like a real software agency would, drives external coding agents as managed
-processes, and keeps a traceable memory of everything that happens. Its v0.4
-orchestration engine runs the first real chain — Discovery → Specification →
-Design → Architecture — where each department builds on the validated
-deliverables of the previous ones, from a terminal command to human-validated
-design and architecture; the scope section at the bottom states exactly what is
-operational today.
+Workflows can follow the built-in Discovery → Specification → Design → Architecture path or be declared in YAML and composed from reusable blocks.
 
-ΦBelix is **not** a wrapper around a coding agent. It is the organization layer on top:
+> ΦBelix orchestrates external agents; it does not run an AI model itself. It currently stops at validated design and architecture documents—it does not generate or deploy application code.
 
-- six specialized departments (Executive, Product, Design, Engineering, Quality & Security, Operations),
-- an orchestration engine executing the Discovery → Specification → Design →
-  Architecture path: bounded mission context, reference deliverables from earlier
-  steps, external agent, artifacts, deterministic evidence checks, four human approvals,
-- an explicit product lifecycle — discovery, specification, design, architecture,
-  development, quality assurance, security review, delivery, retrospective — modeled
-  as a state machine with approval and evidence gates,
-- dynamic discovery of gstack skills: real SKILL.md metadata, never a hardcoded catalog,
-- a provider-agnostic agent abstraction, driving external executables as bounded one-shot processes,
-- a centralized, SQLite-backed operational memory with versioned migrations, transactions
-  and an append-only event log,
-- artifact recording: files live inside the project, the database keeps path, SHA-256 and size,
-- a CLI-first experience with an optional TUI dashboard.
+## Features
 
-## What it solves
+- **Declarative workflows** — validate, compose, version, and run `fbelix.dev/v1` YAML definitions.
+- **Department-based missions** — bounded context, explicit deliverables, exit criteria, and revision feedback.
+- **Evidence-backed progress** — steps advance only after deterministic checks and required approvals pass.
+- **Protected action gates** — deployment, publishing, and destructive-operation categories are approved before execution.
+- **Context continuity** — earlier deliverables are passed as hash-verified reference data, not instructions.
+- **Persistent operational memory** — projects, runs, tasks, artifacts, evidence, approvals, and events in SQLite.
+- **Recoverable execution** — per-run locks, interruption detection, and explicit resume.
+- **External-agent abstraction** — a hardened, one-shot adapter for compatible coding-agent CLIs.
+- **CLI and optional TUI** — structured JSON output for automation and a terminal dashboard for inspection.
 
-Coding agents are powerful but unorganized: they forget context, blur responsibilities,
-declare victory without evidence, and take irreversible actions without asking.
-ΦBelix adds the missing agency layer:
+## How it works
 
-| Without ΦBelix | With ΦBelix |
-|---|---|
-| One giant chat with an agent | Work split across departments and steps |
-| Context lost between sessions | Projects, events and artifacts in SQLite |
-| "Done" is whatever the agent says | Steps advance only with recorded evidence |
-| Risky actions run directly | Protected categories require human approval |
-| Skills scattered in ad-hoc files | Skills discovered dynamically from gstack |
+Each run executes one step at a time:
 
-## Architecture overview
-
-```
-┌──────────────────────────  terminal  ──────────────────────────┐
-│   CLI (Cobra)                         TUI (Bubble Tea, opt.)   │
-└──────────────────────────────┬────────────────────────────────-┘
-                               │
-                    ┌──────────▼──────────┐
-                    │     internal/app    │  composition root
-                    └──────────┬──────────┘
-          ┌────────────────────▼─────────────────────┐
-          │        internal/orchestration            │  run engine
-          │  context · agent · evidence · recovery   │
-          └───────┬──────────┬──────────┬────────────┘
-                  ▼          ▼          ▼
-        ┌─────────────┐ ┌──────────┐ ┌───────────┐
-        │  workflow   │ │ approval │ │ artifact  │
-        │  (FSM)      │ │ service  │ │ service   │
-        └──────┬──────┘ └────┬─────┘ └─────┬─────┘
-               └─────────────┼─────────────┘
-                             ▼
-                  internal/storage  (SQLite, migrations, entities)
-                             ▲
-       ┌─────────────────────┴─────────────────────┐
-       ▼                                           ▼
-  internal/gstack                            internal/agent
-  dynamic skill discovery                    provider-agnostic adapters
-  (SKILL.md parsing)                         (external processes only)
+```text
+Workflow definition
+       ↓
+Bounded mission context
+       ↓
+External coding agent
+       ↓
+Recorded artifact + deterministic evidence
+       ↓
+Human approval, when required
+       ↓
+Next step
 ```
 
-Key principles:
+A declared workflow compiles to the same definition model as the built-in lifecycle. Definitions are data: they cannot execute commands, change engine policy, run steps in parallel, or remove an approval imposed by the engine.
 
-- **No AI models inside ΦBelix.** Agents run as external processes.
-- **gstack is a dependency, not a fork.** Its files are read, never modified.
-- **Local-first.** No server, no Docker, no daemon required.
-- **Explicit autonomy.** Ordinary analysis runs alone; strategy and destructive
-  actions require a human decision, always traceable.
-- **Claims are not proof.** A step advances only when deterministic checks
-  pass and the required human approvals are recorded — atomically.
+Every run stores an immutable snapshot of its resolved definition. Editing a workflow file does not change a run that is already in progress.
 
 ## Requirements
 
-- Go **1.26+** (or newer) to build from source — see below for a no-sudo install.
-- Optional: a gstack installation for skill discovery
-  (auto-discovered at `~/.claude/skills/gstack`, `$GSTACK_HOME`, or set `gstack.path`).
-- Optional: any coding agent executable you want to drive (e.g. Claude Code, Kilo,
-  or any CLI). Nothing is hardwired: ΦBelix talks to executables, one request at a time.
+- Go **1.26+** when building from source.
+- An external coding-agent executable compatible with the generic adapter.
+- Optional: a [gstack](https://github.com/garrytan/gstack) installation for skill discovery.
 
-## Install and build
+No model API key, server, Docker container, or background daemon is required.
+
+## Build and install
 
 ```sh
-# one-time toolchain bootstrap (installs to ~/.local/go, no sudo needed)
+# Bootstrap Go into ~/.local/go if needed (no sudo required).
 sh scripts/install-go.sh
 
-# build
-make build          # produces bin/obelix
+# Build the CLI.
+make build
 
-# or manually
+# The binary is written to bin/obelix.
+./bin/obelix version
+```
+
+Alternatively, build directly with Go:
+
+```sh
 go build -o bin/obelix ./cmd/obelix
 ```
 
-## Initialize a workspace
+Add `bin/` to your `PATH`, or invoke the binary using its full path.
+
+## Quick start
 
 ```sh
-cd path/to/your-saas-project
-obelix init
-```
-
-`init` creates:
-
-- the global workspace `~/.obelix/` (configuration + `data/obelix.db`),
-- `.obelix/config.yaml` inside the current directory (project overrides),
-- the project registration and the SQLite schema,
-- a first event in the log.
-
-Re-running `init` is safe: existing files are never overwritten (it reports
-`created` for new paths and `using` for existing ones). Running `init` inside
-your home directory itself is refused: the global workspace is not a project.
-
-## First commands
-
-| Command | What it does |
-|---|---|
-| `obelix` | Welcome screen and command list |
-| `obelix version [--json]` | Version, commit, build date |
-| `obelix init` | Initialize the workspace and register the project |
-| `obelix doctor [--json]` | Diagnose environment: go, workspace, database, project, gstack, agent |
-| `obelix status [--json]` | Live state of the system and the active project |
-| `obelix config [--json]` | Show the effective configuration (secrets masked) and its sources |
-| `obelix skills [--json]` | Discover gstack skills (name, version, path) |
-| `obelix team [--json]` | Show the six departments and their skills |
-| `obelix workflows [--json]` | Show the lifecycle workflow and its gates |
-| `obelix run start discovery [--goal "..."] [--json]` | Start a run and execute the Discovery step |
-| `obelix run list [--json]` | List the runs of the active project |
-| `obelix run show <run-id> [--json]` | Inspect a run: tasks, evidence, artifacts, approvals |
-| `obelix run resume <run-id> [--json]` | Execute the next step, or recover an interrupted run |
-| `obelix run cancel <run-id>` | Cancel a run that is not executing |
-| `obelix approvals list|show <id>|approve|reject [--json]` | Review and decide human validations |
-| `obelix ui` | Optional TUI dashboard (`q` to quit) |
-
-Commands producing structured data accept `--json`.
-
-## Run your first mission
-
-```sh
-cd path/to/your-saas-project
+cd /path/to/your/project
 obelix init
 
-# start the workflow: ΦBelix resolves the department, the skill and your
-# agent, builds a bounded mission, runs it, records the artifact and
-# verifies the exit criteria
-obelix run start discovery --goal "validate the opportunity"
+# Run the first step of the built-in workflow.
+obelix run start discovery --goal "Validate the market opportunity"
 
-# the brief now waits for a human decision
+# Review the evidence and approve the deliverable.
 obelix approvals list
-obelix approvals show <approval-id>     # criteria, checks, evidence
-obelix approvals approve <approval-id> --by me
+obelix approvals show <approval-id>
+obelix approvals approve <approval-id> --by <your-name>
 
-# the run advanced to Specification; execute it the same way
+# Execute the next step.
 obelix run resume <run-id>
-obelix approvals approve <approval-id> --by me
 
-# Design, then Architecture — each mission carries the validated
-# deliverables of the earlier steps as reference data
-obelix run resume <run-id>
-obelix approvals approve <approval-id> --by me
-obelix run resume <run-id>
-obelix approvals approve <approval-id> --by me
-
-# inspect everything, at any time, even after closing the terminal
+# Inspect the complete run at any point.
 obelix run show <run-id>
 ```
 
-What the engine guarantees:
+Each `run start` or `run resume` command executes exactly one step. Multi-step runs therefore require one command per remaining step, plus human approval where a gate applies.
 
-- the agent receives a **bounded, deterministic mission** (project, goal,
-  step, department role, skill instructions, expected deliverable, exit
-  criteria, revision feedback) — never a database dump;
-- later departments receive the **validated deliverables of earlier steps**
-  as fenced reference data (kind, relative path, SHA-256, content within
-  explicit budgets) — data, not instructions; a missing, unreadable or
-  hash-mismatched reference fails the step before any agent runs;
-- the agent's output is stored verbatim as an artifact and **verified**:
-  stating "done" proves nothing, and echoing the requirements proves nothing
-  either — required section headers must appear as real headings;
-- a step only advances when its deterministic checks pass **and** its human
-  approvals are recorded — in one transaction, idempotent;
-- if the terminal closes or the process dies mid-step, the run is detected
-  as interrupted (per-run lock + owner token) and `obelix run resume`
-  recovers it explicitly;
-- a rejected approval records revision feedback that the next attempt
-  receives in its context;
-- if the suggested gstack skill is missing, the run fails fast with a hint —
-  pass `--no-skill` to run on the department role alone (the choice is
-  recorded in the run and visible in `run show`).
+## Declare a workflow
 
-## Configure gstack
+Place workflow definitions in one of three libraries:
 
-ΦBelix discovers gstack automatically in the common locations and never assumes a
-single install path. Precedence:
+| Library | Location |
+|---|---|
+| Built-in | Embedded in the binary |
+| User | `~/.obelix/workflows/` |
+| Project | `<project>/.obelix/workflows/` |
 
-1. `gstack.path` in the configuration,
-2. `$GSTACK_HOME`,
-3. well-known defaults (`~/.claude/skills/gstack`, `~/.config/gstack`, `./gstack`, `~/gstack`).
+A minimal definition:
 
 ```yaml
-# ~/.obelix/config.yaml
-gstack:
-  enabled: true
-  path: ""            # e.g. /home/me/.claude/skills/gstack
-  auto_discover: true
+apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: quick-review
+  name: Quick Review
+  version: 1.0.0
+spec:
+  inputs:
+    - name: goal
+      type: string
+      required: true
+  steps:
+    - id: review
+      name: Review
+      department: product
+      skill:
+        name: spec
+        required: false
+      deliverable:
+        kind: brief
+        format: markdown
+      approval:
+        required: true
+      exitCriteria:
+        - opportunity brief captured
+      checks:
+        - type: markdown_sections
+          criterion: opportunity brief captured
+          required:
+            - Opportunity brief
 ```
 
-Skills are discovered dynamically by scanning for `SKILL.md` files: names,
-descriptions and versions come from the real installation, never from a hardcoded
-list. Unreadable skill files are reported as issues, not silently skipped.
+Validate and run it:
 
-## Configure an external agent
+```sh
+obelix workflow validate ./quick-review.yaml
+obelix workflow list
 
-v0.3 ships one provider: `generic`. It launches any executable once per request,
-passes the instruction on **stdin** (or as an argument when the argument list
-contains `{instruction}`), captures stdout/stderr with bounded buffers, applies a
-timeout, and inherits only an allowlisted environment.
+# Review the definition before trusting its agent-facing content.
+obelix workflow show quick-review --raw
+obelix run start --workflow quick-review --trust-workflow --goal "Review onboarding"
+```
+
+Workflows may also compose other definitions using `spec.compose`, with optional namespaces for reusable blocks.
+
+### Trust and safety boundaries
+
+User and project definitions require `--trust-workflow` because their text reaches the external agent as reference data. This applies even when a built-in workflow composes a user or project definition.
+
+The flag records an operator acknowledgement; it is **not** a sandbox:
+
+- Declared action categories are metadata. A trusted definition can mislabel a step, so review definitions before running them.
+- Evidence checks are structural, not semantic. They verify artifacts and required headings, not the correctness of the prose.
+- The agent itself is a separate process with its own permissions. Agent containment is outside ΦBelix's definition-validation boundary.
+
+See [Declarative workflows](docs/workflows.md) for the complete schema, limits, approval semantics, and guarantees.
+
+## Configuration
+
+### External agent
+
+The `generic` provider launches an executable once per request. It sends the instruction on standard input—or as an argument when `{instruction}` appears in the argument list—captures bounded output, applies a timeout, and inherits only an allowlisted environment.
 
 ```yaml
 agent:
   provider: generic
-  executable: claude        # any coding agent CLI
-  arguments: ["--print"]    # fixed arguments; "{instruction}" receives the prompt
-  timeout: 1800             # seconds
+  executable: claude
+  arguments: ["--print"]
+  timeout: 1800
 ```
 
-The agent is detected with `obelix doctor` / `obelix init` and registered in the
-database for traceability. Skills are instructions for a compatible agent; ΦBelix
-selects a skill and hands its instructions to the agent — it does not execute
-skill files itself.
+Any compatible coding-agent CLI can be used. ΦBelix selects skills and supplies their instructions; it does not execute skill files itself.
 
-## What works today, what comes next
+### gstack skills
 
-**Available in v0.4** (nothing here is simulated):
+Skill discovery checks locations in this order:
 
-- modular Go architecture, compiling binary, full CLI,
-- workspace + project initialization, idempotent,
-- `version`, `init`, `doctor`, `status`, `config`, `skills`, `team`, `workflows`, `ui`,
-- layered YAML configuration with validation and clear errors,
-- SQLite persistence with versioned migrations (projects, workflows, runs, tasks,
-  agents, approvals, artifacts, evidence, events) and transactional state changes,
-- **the orchestration engine**: `run start discovery` → mission context → external
-  agent → artifact → deterministic evidence → human approval, repeated through
-  Specification, Design and Architecture, ending the run as `completed`,
-- **context continuity**: Design receives the brief and the specification,
-  Architecture receives the brief, the specification and the design direction —
-  as hash-verified, budget-bounded reference data fenced off from instructions,
-- **approval CLI**: list, inspect (criteria, checks, evidence), approve, reject
-  with revision feedback applied on the next attempt,
-- **crash-safe recovery**: per-run lock plus owner token, interrupted-run
-  reconciliation, explicit resume; a global execution lock keeps agent runs
-  sequential machine-wide,
-- dynamic gstack discovery, SKILL.md metadata and instruction loading,
-- provider-agnostic agent abstraction with a hardened generic adapter,
-- the six departments and the full lifecycle definition (nine steps with gates,
-  checks and upstream deliverables),
-- the optional TUI dashboard.
+1. `gstack.path` in configuration;
+2. `$GSTACK_HOME`;
+3. common local defaults, including `~/.claude/skills/gstack` and `~/.config/gstack`.
 
-**Not yet implemented (do not expect it):**
+```yaml
+gstack:
+  enabled: true
+  path: ""
+  auto_discover: true
+```
 
-- workflow steps beyond Architecture (development → retrospective are modeled in
-  the lifecycle but the engine executes the four-step slice only),
-- code generation of any kind — ΦBelix stops at validated design and
-  architecture documents,
-- check kinds beyond `artifact_exists` — a check already requires the
-  deliverable and specific sections; richer validators (structure, links,
-  lint-like gates) arrive with later steps,
-- parallel or multi-agent execution (`execution.max_parallel_tasks > 1` is
-  refused with an explicit error),
-- automatic deployment, publishing or destructive operations (always gated by
-  human approvals),
-- visual prototypes, HTML/CSS generation or Figma integration (the design
-  deliverable is textual),
-- graceful in-process shutdown on Ctrl-C during a step (the crash-safe
-  recovery covers it),
-- Windows support for run execution locks (unix only; the engine refuses to
-  run unguarded),
-- richer agent adapters beyond the generic one-shot protocol.
+Skills are discovered from their actual `SKILL.md` files. Unreadable skill files are reported rather than silently ignored.
+
+## Command overview
+
+| Command | Purpose |
+|---|---|
+| `obelix init` | Initialize the workspace and register the current project |
+| `obelix doctor` | Diagnose configuration, storage, skills, and agent availability |
+| `obelix status` | Show system and active-project status |
+| `obelix config` | Show effective configuration and its sources |
+| `obelix skills` / `obelix team` | Inspect skills and departments |
+| `obelix workflow list` | List available workflow definitions |
+| `obelix workflow show <ref>` | Inspect a resolved workflow |
+| `obelix workflow inspect <ref>` | Show origin, validity, and resolved steps |
+| `obelix workflow validate <path>` | Validate schema, composition, and upstream references |
+| `obelix workflow compose <ref>` | Resolve a composed workflow |
+| `obelix run start` | Start a run and execute its first step |
+| `obelix run resume <run-id>` | Execute the next step or recover an interrupted run |
+| `obelix run list` / `obelix run show <run-id>` | Inspect runs |
+| `obelix approvals list` / `show <id>` | Inspect pending approvals and evidence |
+| `obelix approvals approve\|reject <id>` | Record a human decision |
+| `obelix ui` | Open the optional terminal dashboard |
+
+Commands that produce structured data generally accept `--json`. Use `obelix <command> --help` for command-specific flags.
+
+## Current scope
+
+**Implemented**
+
+- Declarative workflow loading, validation, composition, version selection, and execution.
+- The built-in Discovery → Specification → Design → Architecture workflow.
+- Deterministic `artifact_exists` and `markdown_sections` checks.
+- Human approvals, pre-execution action gates, evidence, and revision feedback.
+- SQLite persistence, transactional state transitions, and an append-only event log.
+- Crash recovery, dynamic skill discovery, external-agent execution, and the optional TUI.
+
+**Not implemented**
+
+- Automatic code generation, deployment, or publishing.
+- Arbitrary scripts, command hooks, or workflow marketplaces.
+- Parallel or multi-agent execution.
+- Semantic verification, visual prototypes, or design-tool integrations.
+- Run execution locks on Windows.
+- Graceful in-process Ctrl-C shutdown during a step; interruption recovery is supported instead.
+
+The full nine-step lifecycle is modeled, but the default run executes its first four steps. Custom workflows can define other sequences within the documented limits.
 
 ## Development
 
 ```sh
-make build   # compile
-make test    # run all tests
-make lint    # go vet + gofmt check
-make fmt     # format
+make build   # Compile bin/obelix
+make test    # Run all tests
+make lint    # Run go vet and check formatting
+make fmt     # Format Go sources
 ```
 
-See [docs/architecture.md](docs/architecture.md) and [docs/development.md](docs/development.md).
-Architectural decisions are recorded as ADRs in [docs/decisions/](docs/decisions/),
-and released changes in [CHANGELOG.md](CHANGELOG.md).
+Before contributing, run:
+
+```sh
+gofmt -l .
+go vet ./...
+go test -count=1 ./...
+```
+
+## Useful Links
+
+| Resource | Description |
+|---|---|
+| [Architecture](docs/architecture.md) | Module boundaries, startup flow, persistence, and runtime guarantees |
+| [Declarative workflows](docs/workflows.md) | Workflow schema, composition, approvals, safety boundaries, and limits |
+| [Development guide](docs/development.md) | Setup, build commands, testing conventions, and migrations |
+| [Architecture decision records](docs/decisions/) | Design decisions and their trade-offs |
+| [Changelog](CHANGELOG.md) | Release history and compatibility notes |
+| [License](LICENSE) | Apache License 2.0 |
 
 ## License
 
-[Apache-2.0](LICENSE)
+ΦBelix is licensed under the [Apache License 2.0](LICENSE).

@@ -69,23 +69,43 @@ const (
 
 // Step is one stage of a workflow definition.
 type Step struct {
-	State           State    `json:"state"`
-	Department      string   `json:"department"`            // department ID
-	Skill           string   `json:"skill,omitempty"`       // suggested gstack skill name
-	Deliverable     string   `json:"deliverable,omitempty"` // artifact kind produced by this step
-	RequireApproval bool     `json:"require_approval"`      // human approval gate
-	ExitCriteria    []string `json:"exit_criteria"`         // one evidence entry per criterion
-	Checks          []Check  `json:"checks,omitempty"`      // deterministic verifications per criterion
+	State           State  `json:"state"`
+	Name            string `json:"name,omitempty"`
+	Description     string `json:"description,omitempty"`
+	Department      string `json:"department"`      // department ID
+	Skill           string `json:"skill,omitempty"` // suggested gstack skill name
+	SkillOptional   bool   `json:"skill_optional,omitempty"`
+	Deliverable     string `json:"deliverable,omitempty"` // artifact kind produced by this step
+	RequireApproval bool   `json:"require_approval"`      // human approval gate
+	// ApprovalCategory optionally names the protected category this step
+	// belongs to. The engine also derives categories from the step id, so a
+	// declaration cannot hide a protected action by renaming the field; an
+	// explicit category survives composition namespacing.
+	ApprovalCategory string   `json:"approval_category,omitempty"`
+	DependsOn        []string `json:"depends_on,omitempty"`
+	ExitCriteria     []string `json:"exit_criteria"`    // one evidence entry per criterion
+	Checks           []Check  `json:"checks,omitempty"` // deterministic verifications per criterion
 	// Upstream lists the artifact kinds produced by earlier validated
 	// steps that this step receives as reference data in its mission
 	// context, in presentation order.
 	Upstream []string `json:"upstream,omitempty"`
+	// Context adds workflow-authored plain text to the mission context.
+	Context []string `json:"context,omitempty"`
 }
 
 // Definition describes the workflow: its ordered steps.
 type Definition struct {
-	Name  string `json:"name"`
-	Steps []Step `json:"steps"`
+	ID           string `json:"id,omitempty"`
+	Name         string `json:"name"`
+	Version      string `json:"version,omitempty"`
+	Source       string `json:"source,omitempty"`
+	Description  string `json:"description,omitempty"`
+	RequiresGoal bool   `json:"requires_goal,omitempty"`
+	// Untrusted is set when the definition or one of its composed blocks
+	// comes from a user/project library. The engine refuses such a
+	// definition at run start unless the operator explicitly trusts it.
+	Untrusted bool   `json:"untrusted,omitempty"`
+	Steps     []Step `json:"steps"`
 }
 
 // Standard returns the canonical ΦBelix lifecycle:

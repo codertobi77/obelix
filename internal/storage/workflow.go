@@ -152,10 +152,11 @@ func (s *Store) GetWorkflow(id string) (*Workflow, error) {
 	return &w, nil
 }
 
-// EnsureWorkflow inserts the workflow definition for a project when absent
-// (unique per project and name) and returns the stored workflow ID. The
-// caller proposes an ID; on a concurrent insert the existing row wins.
-// Safe against races: a conflicting insert is ignored.
+// EnsureWorkflow inserts the workflow definition for a project when its id
+// is absent and returns the stored workflow ID. Names are not unique per
+// project: every run owns its own snapshot row, so the lookup returns the
+// oldest matching row only for legacy callers that still use this helper.
+// Safe against races: a conflicting id is ignored.
 func (s *Store) EnsureWorkflow(projectID, id, name, definitionJSON, now string) (string, error) {
 	_, err := s.db.Exec(`INSERT OR IGNORE INTO workflows (id, project_id, name, definition, created_at)
 		VALUES (?, ?, ?, ?, ?)`, id, projectID, name, definitionJSON, now)
@@ -163,7 +164,7 @@ func (s *Store) EnsureWorkflow(projectID, id, name, definitionJSON, now string) 
 		return "", fmt.Errorf("ensure workflow: %w", err)
 	}
 	var stored string
-	if err := s.db.QueryRow(`SELECT id FROM workflows WHERE project_id = ? AND name = ?`, projectID, name).Scan(&stored); err != nil {
+	if err := s.db.QueryRow(`SELECT id FROM workflows WHERE project_id = ? AND name = ? ORDER BY created_at, id LIMIT 1`, projectID, name).Scan(&stored); err != nil {
 		return "", fmt.Errorf("ensure workflow: %w", err)
 	}
 	return stored, nil
