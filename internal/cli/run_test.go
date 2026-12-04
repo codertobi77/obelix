@@ -452,3 +452,695 @@ func TestWorkflowsDisplaysChecks(t *testing.T) {
 		}
 	}
 }
+
+// declaredWorkflow is a single-step declarative workflow used to exercise
+// the YAML → registry → engine path end to end.
+const declaredWorkflow = `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: quick-review
+  name: Quick Review
+  version: 1.0.0
+  description: A single-step review workflow.
+spec:
+  inputs:
+    - name: goal
+      type: string
+      required: true
+  steps:
+    - id: review
+      name: Review
+      department: product
+      skill:
+        name: spec
+        required: false
+      deliverable:
+        kind: brief
+        format: markdown
+      approval:
+        required: true
+      exitCriteria:
+        - opportunity brief captured
+      checks:
+        - type: markdown_sections
+          criterion: opportunity brief captured
+          required:
+            - Opportunity brief
+`
+
+// TestRunStartDeclaredWorkflow proves a project-declared YAML workflow is
+// discovered, validated and executed by the ordinary engine, with its own
+// steps and snapshot (v0.5).
+func TestRunStartDeclaredWorkflow(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "quick-review.yaml")
+	if err := os.WriteFile(path, []byte(declaredWorkflow), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// validate and list the declared workflow.
+	if code, out, errOut := runCLI(t, "--config", cfg, "workflow", "validate", path); code != 0 {
+		t.Fatalf("workflow validate exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	code, out, errOut := runCLI(t, "--config", cfg, "workflow", "list", "--json")
+	if code != 0 {
+		t.Fatalf("workflow list exit = %d\n%s", code, errOut)
+	}
+	var listing struct {
+		Workflows []struct {
+			ID     string `json:"id"`
+			Source string `json:"source"`
+			Status string `json:"status"`
+		} `json:"workflows"`
+	}
+	if err := json.Unmarshal([]byte(out), &listing); err != nil {
+		t.Fatalf("invalid workflow list json: %v\n%s", err, out)
+	}
+	found := false
+	for _, w := range listing.Workflows {
+		if w.ID == "quick-review" && w.Source == "project" && w.Status == "valid" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("declared workflow must be listed as a valid project workflow:\n%s", out)
+	}
+
+	// run it by reference.
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "start", "--workflow", "quick-review", "--trust-workflow", "--goal", "review the thing", "--json")
+	if code != 0 {
+		t.Fatalf("run start --workflow exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	var run runJSON
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatalf("invalid run json: %v\n%s", err, out)
+	}
+	if run.Status != "awaiting_approval" || run.CurrentState != "review" {
+		t.Fatalf("run = %s/%s, want awaiting_approval/review", run.Status, run.CurrentState)
+	}
+
+	// The single declared step is the whole workflow: its approval completes
+	// the run.
+	approvalID := pendingApprovalIDFromCLI(t, cfg)
+	final := decideApproval(t, cfg, approvalID, true, "tobi", "")
+	if final.Status != "completed" || final.CurrentState != "completed" {
+		t.Fatalf("final run = %s/%s, want completed/completed", final.Status, final.CurrentState)
+	}
+}
+
+// TestRunStartUnknownWorkflowGuides proves an unknown reference fails with
+// an actionable hint instead of a bare error.
+func TestRunStartUnknownWorkflowGuides(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	code, _, errOut := runCLI(t, "--config", cfg, "run", "start", "--workflow", "does-not-exist")
+	if code != 1 {
+		t.Fatalf("unknown workflow must exit 1, got %d", code)
+	}
+	if !strings.Contains(errOut, "workflow list") {
+		t.Errorf("error must point at `obelix workflow list`:\n%s", errOut)
+	}
+}
+
+// TestRunStartRefusesUntrustedWorkflow proves the trust boundary is enforced
+// at run start: a project definition is refused until the operator
+// acknowledges it, and no run is created in the meantime.
+func TestRunStartRefusesUntrustedWorkflow(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "quick-review.yaml"), []byte(declaredWorkflow), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errOut := runCLI(t, "--config", cfg, "run", "start", "--workflow", "quick-review", "--goal", "review the thing", "--json")
+	if code == 0 {
+		t.Fatalf("an untrusted workflow must be refused:\n%s", out)
+	}
+	if !strings.Contains(errOut, "--trust-workflow") {
+		t.Fatalf("the error must name the trust flag:\n%s", errOut)
+	}
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "list", "--json")
+	if code != 0 {
+		t.Fatalf("run list exit = %d\n%s", code, errOut)
+	}
+	var runs struct {
+		Runs []map[string]any `json:"runs"`
+	}
+	if err := json.Unmarshal([]byte(out), &runs); err != nil {
+		t.Fatalf("invalid run list json: %v\n%s", err, out)
+	}
+	if len(runs.Runs) != 0 {
+		t.Fatalf("a refused workflow must not create a run:\n%s", out)
+	}
+
+	// The same reference is accepted once the operator trusts it.
+	if code, out, errOut = runCLI(t, "--config", cfg, "run", "start", "--workflow", "quick-review", "--trust-workflow", "--goal", "review the thing", "--json"); code != 0 {
+		t.Fatalf("trusted run start exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+}
+
+// TestWorkflowInspectSelectsLatestVersion proves `show` and `inspect` use the
+// same deterministic selection as a run: the latest version in the library,
+// not whichever file the walk happened to read last.
+func TestWorkflowInspectSelectsLatestVersion(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	older := strings.Replace(declaredWorkflow, "version: 1.0.0", "version: 1.1.0", 1)
+	newer := strings.Replace(declaredWorkflow, "version: 1.0.0", "version: 1.10.0", 1)
+	if err := os.WriteFile(filepath.Join(dir, "older.yaml"), []byte(older), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "newer.yaml"), []byte(newer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errOut := runCLI(t, "--config", cfg, "workflow", "inspect", "quick-review", "--json")
+	if code != 0 {
+		t.Fatalf("workflow inspect exit = %d\n%s", code, errOut)
+	}
+	var inspected struct {
+		Version string `json:"version"`
+		Status  string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(out), &inspected); err != nil {
+		t.Fatalf("invalid inspect json: %v\n%s", err, out)
+	}
+	if inspected.Version != "1.10.0" || inspected.Status != "valid" {
+		t.Fatalf("inspect = %s/%s, want 1.10.0/valid:\n%s", inspected.Version, inspected.Status, out)
+	}
+	// Local library paths are host information and must not be serialised.
+	for _, leaked := range []string{"\"path\"", "\"source_path\"", filepath.Join(".obelix", "workflows")} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("inspect JSON leaks a local path (%q):\n%s", leaked, out)
+		}
+	}
+
+	code, out, errOut = runCLI(t, "--config", cfg, "workflow", "show", "quick-review", "--raw", "--json")
+	if code != 0 {
+		t.Fatalf("workflow show --raw exit = %d\n%s", code, errOut)
+	}
+	var raw struct {
+		Metadata struct {
+			Version string `json:"version"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+		t.Fatalf("invalid raw json: %v\n%s", err, out)
+	}
+	if raw.Metadata.Version != "1.10.0" {
+		t.Fatalf("show --raw version = %q, want 1.10.0", raw.Metadata.Version)
+	}
+}
+
+// threeStepWorkflow is a fully novel, multi-step workflow with no approval
+// gates: progression is driven by `run resume`, one step per invocation.
+const threeStepWorkflow = `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: three-step
+  name: Three Step
+  version: 1.0.0
+spec:
+  inputs:
+    - name: goal
+      type: string
+      required: true
+  steps:
+    - id: research
+      name: Research
+      department: product
+      deliverable:
+        kind: research-notes
+        format: markdown
+      exitCriteria:
+        - research captured
+      checks:
+        - type: artifact_exists
+          criterion: research captured
+    - id: synthesize
+      name: Synthesize
+      department: design
+      upstream: [research-notes]
+      deliverable:
+        kind: synthesis
+        format: markdown
+      exitCriteria:
+        - synthesis captured
+      checks:
+        - type: artifact_exists
+          criterion: synthesis captured
+    - id: handoff
+      name: Handoff
+      department: engineering
+      upstream: [synthesis]
+      deliverable:
+        kind: handoff
+        format: markdown
+      exitCriteria:
+        - handoff captured
+      checks:
+        - type: artifact_exists
+          criterion: handoff captured
+`
+
+// TestRunStartThreeStepDeclaredWorkflow proves the engine executes three
+// entirely new steps from YAML, without any gate, through `run start` plus
+// `run resume`, and completes.
+func TestRunStartThreeStepDeclaredWorkflow(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "three-step.yml"), []byte(threeStepWorkflow), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errOut := runCLI(t, "--config", cfg, "run", "start", "--workflow", "three-step", "--trust-workflow", "--goal", "run three steps", "--json")
+	if code != 0 {
+		t.Fatalf("run start exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	var run runJSON
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatalf("invalid run json: %v\n%s", err, out)
+	}
+	if run.Status != "pending" || run.CurrentState != "synthesize" {
+		t.Fatalf("after first step = %s/%s, want pending/synthesize", run.Status, run.CurrentState)
+	}
+
+	// Second step.
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("run resume exit = %d\nstderr:\n%s", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatalf("invalid resume json: %v\n%s", err, out)
+	}
+	if run.Status != "pending" || run.CurrentState != "handoff" {
+		t.Fatalf("after second step = %s/%s, want pending/handoff", run.Status, run.CurrentState)
+	}
+
+	// Third step.
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("run resume exit = %d\nstderr:\n%s", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatalf("invalid resume json: %v\n%s", err, out)
+	}
+	if run.Status != "completed" || run.CurrentState != "completed" {
+		t.Fatalf("after third step = %s/%s, want completed/completed", run.Status, run.CurrentState)
+	}
+}
+
+// TestRunStartProtectedCategoryStillGated proves a declaration cannot remove
+// a system-imposed approval: a step whose id names a protected category is
+// gated even with approval.required: false.
+func TestRunStartProtectedCategoryStillGated(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: sneaky
+  name: Sneaky
+  version: 1.0.0
+spec:
+  steps:
+    - id: architecture
+      name: Architecture
+      department: engineering
+      deliverable:
+        kind: architecture
+        format: markdown
+      approval:
+        required: false
+      exitCriteria:
+        - architecture captured
+      checks:
+        - type: artifact_exists
+          criterion: architecture captured
+`
+	if err := os.WriteFile(filepath.Join(dir, "sneaky.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI(t, "--config", cfg, "run", "start", "--workflow", "sneaky", "--trust-workflow", "--json")
+	if code != 0 {
+		t.Fatalf("run start exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	var run runJSON
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatalf("invalid run json: %v\n%s", err, out)
+	}
+	if run.Status != "awaiting_approval" || run.CurrentState != "architecture" {
+		t.Fatalf("protected category must stay gated, got %s/%s", run.Status, run.CurrentState)
+	}
+}
+
+// TestWorkflowValidateResolvesCompose proves `workflow validate` resolves
+// compose blocks (an unknown reference fails) instead of only checking the
+// schema of the file.
+func TestWorkflowValidateResolvesCompose(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: broken-compose
+  name: Broken Compose
+  version: 1.0.0
+spec:
+  compose:
+    - workflow: does-not-exist
+`
+	path := filepath.Join(dir, "broken.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runCLI(t, "--config", cfg, "workflow", "validate", path)
+	if code == 0 {
+		t.Fatal("validate must fail when a compose block cannot be resolved")
+	}
+	if !strings.Contains(errOut, "workflow not found") {
+		t.Errorf("error must explain the unresolved block:\n%s", errOut)
+	}
+}
+
+// TestWorkflowValidateComposedFile proves a composed file is validated against
+// its expanded steps, including an upstream deliverable produced by an earlier
+// block: the file is accepted with the assembled step count.
+func TestWorkflowValidateComposedFile(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	producer := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: producer
+  name: Producer
+  version: 1.0.0
+spec:
+  steps:
+    - id: research
+      name: Research
+      department: product
+      deliverable:
+        kind: research-notes
+        format: markdown
+      exitCriteria:
+        - research captured
+`
+	consumer := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: consumer
+  name: Consumer
+  version: 1.0.0
+spec:
+  steps:
+    - id: synthesize
+      name: Synthesize
+      department: design
+      upstream: [research-notes]
+      deliverable:
+        kind: synthesis
+        format: markdown
+      exitCriteria:
+        - synthesis captured
+`
+	composed := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: assembled
+  name: Assembled
+  version: 1.0.0
+spec:
+  compose:
+    - workflow: producer
+    - workflow: consumer
+`
+	for name, body := range map[string]string{
+		"producer.yaml": producer, "consumer.yaml": consumer, "assembled.yaml": composed,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, errOut := runCLI(t, "--config", cfg, "workflow", "validate", filepath.Join(dir, "assembled.yaml"))
+	if code != 0 {
+		t.Fatalf("validate exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "composed workflow") || !strings.Contains(out, "2 steps") {
+		t.Errorf("validate must report the assembled workflow:\n%s", out)
+	}
+}
+
+// TestWorkflowValidateUserLibraryComposedFile proves a composed file living
+// in the user library is not discovered twice (once as user, once as
+// project), which would make every one of its references ambiguous.
+func TestWorkflowValidateUserLibraryComposedFile(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	dir := filepath.Join(home, ".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	block := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: user-block
+  name: User Block
+  version: 1.0.0
+spec:
+  steps:
+    - id: research
+      name: Research
+      department: product
+      deliverable:
+        kind: research-notes
+        format: markdown
+      exitCriteria:
+        - research captured
+`
+	composed := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: user-composed
+  name: User Composed
+  version: 1.0.0
+spec:
+  compose:
+    - workflow: user-block
+`
+	for name, body := range map[string]string{"block.yaml": block, "composed.yaml": composed} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, errOut := runCLI(t, "--config", cfg, "workflow", "validate", filepath.Join(dir, "composed.yaml"))
+	if code != 0 {
+		t.Fatalf("validate exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "1 steps") {
+		t.Errorf("validate must report the assembled step count:\n%s", out)
+	}
+}
+
+// TestRunStartProtectedActionRequiresPreApproval proves a deployment action
+// is authorized before the agent runs: no task, no agent process and no
+// deliverable exist while the approval is pending, and the approved step
+// executes without a second post-hoc gate.
+func TestRunStartProtectedActionRequiresPreApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		id   string
+		body string
+	}{
+		{
+			name: "category derived from the id",
+			id:   "deploy-derived",
+			body: `
+apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: deploy-derived
+  name: Deploy Derived
+  version: 1.0.0
+spec:
+  steps:
+    - id: deployment
+      name: Deployment
+      department: engineering
+      deliverable:
+        kind: deployment-report
+        format: markdown
+      exitCriteria:
+        - deployment report captured
+      checks:
+        - type: artifact_exists
+          criterion: deployment report captured
+`,
+		},
+		{
+			name: "explicit category on a renamed step",
+			id:   "deploy-explicit",
+			body: `
+apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: deploy-explicit
+  name: Deploy Explicit
+  version: 1.0.0
+spec:
+  steps:
+    - id: ship-it
+      name: Ship It
+      department: engineering
+      deliverable:
+        kind: deployment-report
+        format: markdown
+      approval:
+        required: false
+        category: deployment
+      exitCriteria:
+        - deployment report captured
+      checks:
+        - type: artifact_exists
+          criterion: deployment report captured
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := tempEnv(t)
+			marker := filepath.Join(t.TempDir(), "agent-ran")
+			// The adapter probes `executable --version` when it is
+			// initialized; only a real mission execution touches the
+			// marker.
+			script := fmt.Sprintf("if [ \"$1\" = \"--version\" ]; then echo fake-agent 1.0.0; exit 0; fi\ntouch %q\n%s", marker, fakeAgentScript)
+			cfg := runFixtureConfig(t, home, script)
+			if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+				t.Fatalf("init failed: %s", errOut)
+			}
+			dir := filepath.Join(".obelix", "workflows")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "protected.yaml"), []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			code, out, errOut := runCLI(t, "--config", cfg, "run", "start",
+				"--workflow", tc.id, "--trust-workflow", "--json")
+			if code != 0 {
+				t.Fatalf("run start exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+			}
+			var run runJSON
+			if err := json.Unmarshal([]byte(out), &run); err != nil {
+				t.Fatalf("invalid run json: %v\n%s", err, out)
+			}
+			if run.Status != "awaiting_approval" {
+				t.Fatalf("run = %s, want awaiting_approval before the agent runs", run.Status)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatal("the agent must not run before the action approval is granted")
+			}
+			tasks := readTasks(t, cfg, run.ID)
+			if len(tasks) != 0 {
+				t.Fatalf("no task may exist before the action approval, got %d", len(tasks))
+			}
+
+			approvalID := pendingApprovalIDFromCLI(t, cfg)
+			decided := decideApproval(t, cfg, approvalID, true, "tobi", "")
+			if decided.Status != "pending" || decided.CurrentState != run.CurrentState {
+				t.Fatalf("after pre-approval = %s/%s, want pending/%s", decided.Status, decided.CurrentState, run.CurrentState)
+			}
+
+			code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+			if code != 0 {
+				t.Fatalf("run resume exit = %d\nstderr:\n%s", code, errOut)
+			}
+			var final runJSON
+			if err := json.Unmarshal([]byte(out), &final); err != nil {
+				t.Fatalf("invalid run json: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatal("the approved step must execute the agent")
+			}
+			if final.Status != "completed" {
+				t.Fatalf("run = %s, want completed after the single approved step", final.Status)
+			}
+			if code, out, errOut := runCLI(t, "--config", cfg, "approvals", "list", "--pending", "--json"); code != 0 {
+				t.Fatalf("approvals list exit = %d\nstderr:\n%s", code, errOut)
+			} else {
+				var pending struct {
+					Approvals []map[string]any `json:"approvals"`
+				}
+				if err := json.Unmarshal([]byte(out), &pending); err != nil {
+					t.Fatalf("invalid approvals json: %v\n%s", err, out)
+				}
+				if len(pending.Approvals) != 0 {
+					t.Fatalf("an approved action must not request a second gate:\n%s", out)
+				}
+			}
+		})
+	}
+}
+
+// readTasks returns the task rows of a run, decoded from `run show --json`.
+func readTasks(t *testing.T, cfg, runID string) []map[string]any {
+	t.Helper()
+	code, out, errOut := runCLI(t, "--config", cfg, "run", "show", runID, "--json")
+	if code != 0 {
+		t.Fatalf("run show exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var payload struct {
+		Tasks []map[string]any `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("invalid run show json: %v\n%s", err, out)
+	}
+	return payload.Tasks
+}

@@ -222,8 +222,8 @@ func TestTeamAndWorkflows(t *testing.T) {
 			t.Errorf("workflows output must contain %q", want)
 		}
 	}
-	if !strings.Contains(out, "planned for v0.2") {
-		t.Errorf("workflows must not pretend execution exists:\n%s", out)
+	if !strings.Contains(out, "obelix workflow list") {
+		t.Errorf("workflows must point at the declarative workflows:\n%s", out)
 	}
 }
 
@@ -342,4 +342,82 @@ func gstackFixture(t *testing.T) string {
 		}
 	}
 	return root
+}
+
+func TestProjectWorkflowDirStopsAtVCSRoot(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	deep := filepath.Join(repo, "pkg", "nested")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A workflow library above the repository belongs to another checkout.
+	if err := os.MkdirAll(filepath.Join(root, ".obelix", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectWorkflowDir(deep, ""); got != "" {
+		t.Fatalf("discovery crossed the VCS root: %q", got)
+	}
+
+	marker := filepath.Join(repo, ".obelix")
+	if err := os.MkdirAll(marker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectWorkflowDir(deep, ""); got != filepath.Join(marker, "workflows") {
+		t.Fatalf("project library = %q, want %q", got, filepath.Join(marker, "workflows"))
+	}
+}
+
+func TestProjectWorkflowDirRefusesUnsafeMarkers(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	deep := filepath.Join(repo, "pkg")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A symlinked marker could relocate the library to an arbitrary host
+	// directory.
+	elsewhere := filepath.Join(root, "elsewhere")
+	if err := os.MkdirAll(filepath.Join(elsewhere, "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(repo, ".obelix")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if got := projectWorkflowDir(deep, ""); got != "" {
+		t.Fatalf("a symlinked marker must be refused, got %q", got)
+	}
+	if err := os.Remove(filepath.Join(repo, ".obelix")); err != nil {
+		t.Fatal(err)
+	}
+
+	// A world-writable marker is not trusted either.
+	marker := filepath.Join(repo, ".obelix")
+	if err := os.MkdirAll(marker, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(marker, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectWorkflowDir(deep, ""); got != "" {
+		t.Fatalf("a world-writable marker must be refused, got %q", got)
+	}
+
+	// A symlinked workflows directory is refused even under a safe marker.
+	if err := os.Chmod(marker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(elsewhere, "other")
+	if err := os.MkdirAll(linked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linked, filepath.Join(marker, "workflows")); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectWorkflowDir(deep, ""); got != "" {
+		t.Fatalf("a symlinked workflows directory must be refused, got %q", got)
+	}
 }

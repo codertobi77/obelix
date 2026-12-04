@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the architecture actually implemented in v0.1.
+This document describes the architecture actually implemented in v0.5.
 
 ## Goals and constraints
 
@@ -23,7 +23,8 @@ This document describes the architecture actually implemented in v0.1.
 | `internal/skill` | generic skill model and `Provider` interface | — |
 | `internal/agent` | `Agent` interface, hardened `Generic` adapter, env allowlist | — |
 | `internal/workflow` | explicit state machine over the product lifecycle | — |
-| `internal/orchestration` | run engine: mission context, agent delegation, evidence gates, approvals, recovery | `workflow`, `agent`, `evidence`, `approval`, `gstack`, `storage` |
+| `internal/workflowdef` | declarative YAML workflow loader, validator, registry, composer and compiler | `workflow`, `department` |
+| `internal/orchestration` | run engine: mission context, agent delegation, evidence gates, approvals, recovery | `workflow`, `workflowdef`, `agent`, `evidence`, `approval`, `gstack`, `storage` |
 | `internal/evidence` | deterministic exit-criteria evaluation against run artifacts | `storage`, `workflow` |
 | `internal/department` | the six departments (data + registry) | — |
 | `internal/approval` | approval request/decision service with event trace | `storage`, `core` |
@@ -58,7 +59,12 @@ Single SQLite database at `~/.obelix/data/obelix.db` (configurable). Schema is
 versioned (`schema_migrations`): v1 creates `projects`, `agents`, `workflows`,
 `workflow_runs`, `tasks`, `approvals`, `artifacts`, `events`; v2 adds a
 maintained event counter; v3 adds run execution fields (`owner_id`, `pid`,
-`error`, `feedback`, `finished_at`, `options`) and the `evidence` table.
+`error`, `feedback`, `finished_at`, `options`) and the `evidence` table; v4
+attaches approvals to their step; v5 indexes the per-run `workflows`
+snapshots (by creation time and by project/name, deliberately non-unique).
+Every run already stores its definition as JSON in its `workflows` row,
+which is exactly the immutable snapshot a declarative run needs, so no
+definition rewrite is required.
 Timestamps are RFC 3339 UTC strings; IDs are prefixed, time-sortable,
 random-suffixed strings. Every multi-write transition (state changes, tasks,
 approvals, evidence, events) commits inside one transaction, guarded by
@@ -106,18 +112,61 @@ a department, an optional skill suggestion, a deliverable (artifact kind),
 optional human approval, exit criteria, deterministic checks
 (`workflow.Check`) and `Upstream` — the artifact kinds from earlier validated
 steps the mission must receive. `workflow.DiscoveryToArchitecture()` derives
-the four-step slice the engine executes in v0.4 from the same source of truth;
-`workflow.DiscoverySpecification()` remains for runs created before v0.4
-(runs always execute their own persisted definition).
+the four-step slice the engine executes by default from the same source of
+truth; `workflow.DiscoverySpecification()` remains for runs created before
+v0.4 (runs always execute their own persisted definition).
+
+## Declarative workflows
+
+From v0.5 a definition can also come from YAML (`internal/workflowdef`).
+The package is a strict front-end to the model above:
+
+- **load**: one file, regular only (symlinks refused), size-bounded, strict
+  YAML (unknown fields are errors);
+- **validate**: envelope, identity, departments, deliverables, checks,
+  dependencies, upstream kinds, namespace syntax and resource limits, with
+  every violation reported at once; `workflow validate` additionally expands
+  compose blocks and verifies upstream producers, so a file it accepts can
+  start;
+- **registry**: three libraries — embedded `builtin`, `user`
+  (`~/.obelix/workflows/`) and `project` (`<project>/.obelix/workflows/`),
+  both `*.yaml` and `*.yml` — resolved by `id` or `id@version`, latest version
+  within one source, and refusal when sources disagree on the version or
+  define the same id/version;
+- **compose**: `spec.compose` blocks resolved recursively (cycle- and
+  depth-guarded) and concatenated in declaration order, then re-validated;
+  an optional `namespace` per block prefixes its step ids so blocks that share
+  a step id can coexist;
+- **compile**: the resolved declaration becomes an ordinary
+  `workflow.Definition`.
+
+The engine consumes the compiled definition and never reads YAML. A
+definition cannot execute code, change policy or bypass an approval: the
+schema only selects from closed sets the engine already understands, and the
+engine itself keeps a gate on step ids or explicit `approval.category` values
+that name a protected `execution.require_approval_for` category even when the
+file sets `approval.required: false`. The irreversible action categories
+(`deployment`, `publishing`, `destructive_operations`) are authorized before
+the agent runs, with no task or process while the gate is pending. Because
+definition text still reaches the agent as reference data, a `user` or
+`project` definition (or a built-in composing one) requires an explicit
+`--trust-workflow` acknowledgement. When a run starts, the resolved
+definition is serialised into the run's `workflows` snapshot; `run resume`
+and approvals always read that snapshot, so editing a file never rewrites a
+run in flight and v0.3/v0.4 runs keep working without a definition
+migration. See `docs/workflows.md` and ADR-0009.
 
 ## Orchestration engine
 
 `internal/orchestration` turns a terminal command into a persisted execution:
 
 ```
-run start discovery
+run start discovery | run start --workflow <ref>
   ├─ fail fast: agent configured? parallelism supported? skill available?
-  ├─ tx: workflow row (ensure) + run (pending) + run.started event
+  │             workflow reference valid? required goal provided?
+  ├─ resolve the definition (declarative registry; the default references
+  │             the built-in definition explicitly, with no silent fallback)
+  ├─ tx: workflow snapshot + run (pending) + run.started event
   ├─ locks: ~/.obelix/execution.lock + ~/.obelix/runs/<id>.lock (flock)
   ├─ tx: task in_progress + run running (owner token, pid) + event
   ├─ mission context (bounded, deterministic) → external agent (one-shot)

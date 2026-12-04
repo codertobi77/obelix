@@ -112,19 +112,50 @@ func checkArtifactExists(proj *storage.Project, runID string, check workflow.Che
 
 // contentHasMarker reports whether the artifact contains a required
 // marker. Markdown section headers (lines starting with #) must appear at
-// the start of a line: this keeps an agent from satisfying the check by
-// merely echoing the mission, whose criteria enumeration quotes the
-// expected section names inline. Other markers are matched as substrings.
+// the start of a line and match the whole heading line: this keeps an agent
+// from satisfying the check by merely echoing the mission, whose criteria
+// enumeration quotes the expected section names inline, and from passing a
+// longer heading such as "## Objectives and scope" when "## Objectives" was
+// required. Headings inside fenced code blocks are ignored, and an optional
+// ATX closing sequence ("## Objectives ##") is normalized away. Other
+// markers are matched as substrings.
 func contentHasMarker(content, want string) bool {
+	want = strings.TrimSpace(want)
 	if !strings.HasPrefix(want, "#") {
 		return strings.Contains(content, want)
 	}
+	inFence := false
+	fence := ""
 	for _, line := range strings.Split(content, "\n") {
-		if strings.HasPrefix(strings.TrimRight(line, "\r"), want) {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			marker := trimmed[:3]
+			if !inFence {
+				inFence, fence = true, marker
+			} else if marker == fence {
+				inFence, fence = false, ""
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if normalizeHeading(line) == want {
 			return true
 		}
 	}
 	return false
+}
+
+// normalizeHeading trims trailing whitespace and an optional ATX closing
+// sequence ("## Section ##" → "## Section").
+func normalizeHeading(line string) string {
+	line = strings.TrimRight(line, " \t\r")
+	trimmed := strings.TrimRight(line, "#")
+	if trimmed != line && strings.HasSuffix(trimmed, " ") {
+		line = strings.TrimRight(trimmed, " \t")
+	}
+	return line
 }
 
 // safeJoin resolves rel under the project root and refuses anything that

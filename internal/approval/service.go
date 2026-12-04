@@ -103,6 +103,18 @@ func (s *Service) Request(projectID, kind, subject, reason string) (*storage.App
 // The approval is attached to the run so the orchestration engine can
 // apply the decision atomically.
 func (s *Service) RequestStep(projectID, runID, step, subject, reason string) (*storage.Approval, error) {
+	return s.requestStep("workflow_step", projectID, runID, step, subject, reason)
+}
+
+// RequestStepPre opens the gate that authorizes a protected action category
+// before the step executes. A post-execution approval cannot undo a
+// deployment or a destructive action, so the engine asks first and only
+// launches the agent once a human granted the action.
+func (s *Service) RequestStepPre(projectID, runID, step, subject, reason string) (*storage.Approval, error) {
+	return s.requestStep("workflow_step_pre", projectID, runID, step, subject, reason)
+}
+
+func (s *Service) requestStep(kind, projectID, runID, step, subject, reason string) (*storage.Approval, error) {
 	if subject == "" {
 		return nil, fmt.Errorf("approval subject must not be empty")
 	}
@@ -112,7 +124,7 @@ func (s *Service) RequestStep(projectID, runID, step, subject, reason string) (*
 		ProjectID: projectID,
 		RunID:     runID,
 		Step:      step,
-		Kind:      "workflow_step",
+		Kind:      kind,
 		Subject:   subject,
 		Reason:    reason,
 		Status:    StatusPending,
