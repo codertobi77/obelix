@@ -83,8 +83,10 @@ bypasses the engine's rules.
    from the file. Action categories (`deployment`, `publishing`,
    `destructive_operations`) are authorized **before** the agent runs with a
    distinct `workflow_step_pre` approval: no task, process or deliverable
-   exists while it is pending, and the granted step executes without a second
-   post-hoc gate. This is fixed engine policy, not configuration.
+   exists while it is pending. The pre-approval authorizes the action, not its
+   result: a step that also declares a post-execution gate or an unchecked
+   criterion still opens that gate after execution. This is fixed engine
+   policy, not configuration.
 9. **Checks are structural, not rhetorical.** `markdown_sections` compiles to
    required headings that must occupy the whole line: prose echoing the
    requirements, a longer heading, or a different heading level does not

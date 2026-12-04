@@ -420,4 +420,19 @@ func TestProjectWorkflowDirRefusesUnsafeMarkers(t *testing.T) {
 	if got := projectWorkflowDir(deep, ""); got != "" {
 		t.Fatalf("a symlinked workflows directory must be refused, got %q", got)
 	}
+
+	// A world-writable library lets another local user plant definitions
+	// even when every discovered file itself has safe permissions.
+	if err := os.Remove(filepath.Join(marker, "workflows")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(marker, "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(marker, "workflows"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectWorkflowDir(deep, ""); got != "" {
+		t.Fatalf("a world-writable workflows directory must be refused, got %q", got)
+	}
 }

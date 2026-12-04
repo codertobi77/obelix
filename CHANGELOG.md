@@ -50,13 +50,29 @@ bypassed.
 - **Pre-execution action gates**: `deployment`, `publishing` and
   `destructive_operations` are authorized before the agent runs (distinct
   `workflow_step_pre` approval); no task or process exists while the gate is
-  pending, and an approved action is not asked again after execution.
+  pending. The action is not asked again after execution unless the same
+  step also declares a post-execution gate.
 - **Documentation**: `docs/workflows.md` (format, limits, checks,
   composition, namespaces, approvals, commands, snapshot semantics) and
   ADR-0009.
 
 ### Fixed
 
+- **A pre-approval never substitutes for a post-execution gate**: a protected
+  step that also sets `approval.required: true` or declares a criterion
+  without a deterministic check still opens a `workflow_step` gate after the
+  deliverable exists. Authorizing an action is not approving its result.
+- **Unchecked exit criteria always require a human**: a criterion without a
+  deterministic check can no longer advance on `approval.required: false`;
+  the engine imposes the gate because human review is its verification
+  mechanism.
+- **`workflow validate --json` exits non-zero on an invalid definition**:
+  the payload still reports `valid: false` and the reason, but scripts can no
+  longer mistake a rejected file for an accepted one.
+- **Resumed runs clear the previous attempt's failure fields**: retrying a
+  failed or interrupted run no longer leaves the old `error` and
+  `finished_at` on a live or later-advanced run; the failure remains in the
+  event log.
 - **Protected approvals cannot be removed by a definition**: a step whose id
   or explicit `approval.category` names a category in
   `execution.require_approval_for` (for example `architecture`) is gated by

@@ -833,6 +833,280 @@ spec:
 	}
 }
 
+// TestRunStartUncheckedCriterionRequiresHuman proves a criterion without a
+// deterministic check cannot advance on approval.required: false. Human
+// review is the verification mechanism for such a criterion, so the engine
+// must impose the gate itself.
+func TestRunStartUncheckedCriterionRequiresHuman(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: human-only
+  name: Human Only
+  version: 1.0.0
+spec:
+  steps:
+    - id: review
+      name: Review
+      department: product
+      deliverable:
+        kind: brief
+        format: markdown
+      approval:
+        required: false
+      exitCriteria:
+        - a human must judge this brief
+`
+	if err := os.WriteFile(filepath.Join(dir, "human-only.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI(t, "--config", cfg, "run", "start", "--workflow", "human-only", "--trust-workflow", "--json")
+	if code != 0 {
+		t.Fatalf("run start exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	var run runJSON
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "awaiting_approval" || run.CurrentState != "review" {
+		t.Fatalf("unchecked criterion must wait for a human, got %s/%s", run.Status, run.CurrentState)
+	}
+	approvalID := pendingApprovalIDFromCLI(t, cfg)
+	final := decideApproval(t, cfg, approvalID, true, "tobi", "reviewed")
+	if final.Status != "completed" || final.CurrentState != "completed" {
+		t.Fatalf("after human review = %s/%s, want completed/completed", final.Status, final.CurrentState)
+	}
+}
+
+// TestRunStartComposedWorkflowWithDependenciesApprovalAndResume exercises a
+// composed workflow end to end: internal dependencies survive namespacing,
+// an upstream artifact crosses block boundaries, a protected approval pauses
+// execution, and resume plus approval reach completed.
+func TestRunStartComposedWorkflowWithDependenciesApprovalAndResume(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	producer := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: producer
+  name: Producer
+  version: 1.0.0
+spec:
+  steps:
+    - id: research
+      name: Research
+      department: product
+      deliverable:
+        kind: research-notes
+        format: markdown
+      exitCriteria: [research captured]
+      checks:
+        - type: artifact_exists
+          criterion: research captured
+    - id: synthesize
+      name: Synthesize
+      department: design
+      dependsOn: [research]
+      upstream: [research-notes]
+      deliverable:
+        kind: synthesis
+        format: markdown
+      exitCriteria: [synthesis captured]
+      checks:
+        - type: artifact_exists
+          criterion: synthesis captured
+`
+	consumer := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: consumer
+  name: Consumer
+  version: 1.0.0
+spec:
+  steps:
+    - id: deployment
+      name: Deployment
+      department: engineering
+      upstream: [synthesis]
+      deliverable:
+        kind: architecture
+        format: markdown
+      approval:
+        required: false
+      exitCriteria: [architecture captured]
+      checks:
+        - type: artifact_exists
+          criterion: architecture captured
+`
+	composed := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: composed-release
+  name: Composed Release
+  version: 1.0.0
+spec:
+  compose:
+    - workflow: producer
+    - workflow: consumer
+      namespace: release
+`
+	for name, body := range map[string]string{
+		"producer.yaml": producer, "consumer.yaml": consumer, "composed.yaml": composed,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "composed.yaml")
+	if code, out, errOut := runCLI(t, "--config", cfg, "workflow", "validate", path); code != 0 {
+		t.Fatalf("validate exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	code, out, errOut := runCLI(t, "--config", cfg, "workflow", "compose", "composed-release", "--json")
+	if code != 0 {
+		t.Fatalf("compose exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var assembled struct {
+		Workflow struct {
+			Steps []struct {
+				State     string   `json:"state"`
+				DependsOn []string `json:"depends_on"`
+				Upstream  []string `json:"upstream"`
+			} `json:"steps"`
+		} `json:"workflow"`
+	}
+	if err := json.Unmarshal([]byte(out), &assembled); err != nil {
+		t.Fatal(err)
+	}
+	if len(assembled.Workflow.Steps) != 3 {
+		t.Fatalf("composed steps = %d, want 3", len(assembled.Workflow.Steps))
+	}
+	last := assembled.Workflow.Steps[2]
+	if last.State != "release-deployment" || len(last.DependsOn) != 1 || last.DependsOn[0] != "synthesize" {
+		t.Fatalf("composition did not link the namespaced block: %+v", last)
+	}
+	if len(last.Upstream) != 1 || last.Upstream[0] != "synthesis" {
+		t.Fatalf("cross-block upstream was not preserved: %+v", last)
+	}
+
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "start", "--workflow", "composed-release", "--trust-workflow", "--json")
+	if code != 0 {
+		t.Fatalf("run start exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var run runJSON
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "pending" || run.CurrentState != "synthesize" {
+		t.Fatalf("after start = %s/%s, want pending/synthesize", run.Status, run.CurrentState)
+	}
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("first resume exit = %d\nstderr:\n%s", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "pending" || run.CurrentState != "release-deployment" {
+		t.Fatalf("after first resume = %s/%s, want pending/release-deployment", run.Status, run.CurrentState)
+	}
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("second resume exit = %d\nstderr:\n%s", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "awaiting_approval" || run.CurrentState != "release-deployment" {
+		t.Fatalf("protected composed step must be gated, got %s/%s", run.Status, run.CurrentState)
+	}
+	granted := decideApproval(t, cfg, pendingApprovalIDFromCLI(t, cfg), true, "tobi", "approved")
+	if granted.Status != "pending" || granted.CurrentState != "release-deployment" {
+		t.Fatalf("after pre-approval = %s/%s, want pending/release-deployment", granted.Status, granted.CurrentState)
+	}
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("final resume exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var final runJSON
+	if err := json.Unmarshal([]byte(out), &final); err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != "completed" || final.CurrentState != "completed" {
+		t.Fatalf("after final resume = %s/%s, want completed/completed", final.Status, final.CurrentState)
+	}
+}
+
+// TestWorkflowValidateRejectsInvalidDependencies confirms validation catches
+// self, forward and unknown dependencies before any run can be created.
+func TestWorkflowValidateRejectsInvalidDependencies(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	for _, tc := range []struct {
+		name string
+		dep  string
+		want string
+	}{
+		{"self", "research", "must not reference itself"},
+		{"forward", "second", "unknown or later step"},
+		{"unknown", "missing", "unknown or later step"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(threeStepWorkflow, "name: Research", "name: Research\n      dependsOn: ["+tc.dep+"]", 1)
+			path := filepath.Join(t.TempDir(), "invalid.yaml")
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			code, _, errOut := runCLI(t, "--config", cfg, "workflow", "validate", path)
+			if code == 0 || !strings.Contains(errOut, tc.want) {
+				t.Fatalf("validate exit = %d, want %q:\n%s", code, tc.want, errOut)
+			}
+		})
+	}
+}
+
+// TestWorkflowValidateJSONFailsOnInvalidDefinition proves --json keeps the
+// machine-readable reason but still exits non-zero: an invalid definition
+// must never look accepted to a script.
+func TestWorkflowValidateJSONFailsOnInvalidDefinition(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	body := strings.Replace(threeStepWorkflow, "name: Research", "name: Research\n      dependsOn: [research]", 1)
+	path := filepath.Join(t.TempDir(), "invalid.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runCLI(t, "--config", cfg, "workflow", "validate", path, "--json")
+	if code == 0 {
+		t.Fatalf("validate --json must exit non-zero for an invalid definition:\n%s", out)
+	}
+	var payload struct {
+		Valid bool   `json:"valid"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out)
+	}
+	if payload.Valid || !strings.Contains(payload.Error, "must not reference itself") {
+		t.Fatalf("payload = %+v, want valid=false with the dependency error", payload)
+	}
+}
+
 // TestWorkflowValidateResolvesCompose proves `workflow validate` resolves
 // compose blocks (an unknown reference fails) instead of only checking the
 // schema of the file.
@@ -1126,6 +1400,82 @@ spec:
 				}
 			}
 		})
+	}
+}
+
+// TestRunStartPreApprovalDoesNotSkipHumanCriterion proves a pre-execution
+// authorization cannot satisfy a later human gate. A protected deployment
+// step whose criterion has no deterministic check must be authorized before
+// the agent runs, then reviewed again once the deliverable exists.
+func TestRunStartPreApprovalDoesNotSkipHumanCriterion(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: guarded-deploy
+  name: Guarded Deploy
+  version: 1.0.0
+spec:
+  steps:
+    - id: deployment
+      name: Deployment
+      department: engineering
+      deliverable:
+        kind: deployment-report
+        format: markdown
+      approval:
+        required: false
+      exitCriteria:
+        - a human must judge the deployment report
+`
+	if err := os.WriteFile(filepath.Join(dir, "guarded-deploy.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI(t, "--config", cfg, "run", "start", "--workflow", "guarded-deploy", "--trust-workflow", "--json")
+	if code != 0 {
+		t.Fatalf("run start exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	var run runJSON
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatalf("invalid run json: %v\n%s", err, out)
+	}
+	if run.Status != "awaiting_approval" {
+		t.Fatalf("run = %s, want the pre-execution gate first", run.Status)
+	}
+	if tasks := readTasks(t, cfg, run.ID); len(tasks) != 0 {
+		t.Fatalf("no task may exist before the action approval, got %d", len(tasks))
+	}
+
+	preID := pendingApprovalIDFromCLI(t, cfg)
+	afterPre := decideApproval(t, cfg, preID, true, "tobi", "authorized")
+	if afterPre.Status != "pending" || afterPre.CurrentState != run.CurrentState {
+		t.Fatalf("after pre-approval = %s/%s, want pending/%s", afterPre.Status, afterPre.CurrentState, run.CurrentState)
+	}
+
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("run resume exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var resumed runJSON
+	if err := json.Unmarshal([]byte(out), &resumed); err != nil {
+		t.Fatalf("invalid resume json: %v\n%s", err, out)
+	}
+	if resumed.Status != "awaiting_approval" || resumed.CurrentState != "deployment" {
+		t.Fatalf("pre-approval must not satisfy the human criterion, got %s/%s", resumed.Status, resumed.CurrentState)
+	}
+
+	postID := pendingApprovalIDFromCLI(t, cfg)
+	final := decideApproval(t, cfg, postID, true, "tobi", "reviewed")
+	if final.Status != "completed" || final.CurrentState != "completed" {
+		t.Fatalf("after human review = %s/%s, want completed/completed", final.Status, final.CurrentState)
 	}
 }
 

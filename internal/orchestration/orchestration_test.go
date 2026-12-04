@@ -42,6 +42,11 @@ const incompleteScript = `cat > "$1" || exit 9
 printf 'just some text without any required section\n'
 `
 
+// flakyScript fails its first invocation and succeeds afterwards. The
+// marker lives next to the script so every harness gets its own.
+const flakyScript = `if [ ! -f "$0.once" ]; then touch "$0.once"; echo "first attempt failed" >&2; exit 4; fi
+` + successScript
+
 // harness wires a fully isolated engine: temp HOME, temp project, fixture
 // gstack installation, fake agent script. No network, no real gstack, no
 // real AI agent.
@@ -329,6 +334,32 @@ func TestStartAgentFailure(t *testing.T) {
 	approvals, _ := h.store.ListApprovals(h.proj.ID)
 	if len(approvals) != 0 {
 		t.Errorf("a failed step must not request approval")
+	}
+}
+
+// TestResumeClearsStaleFailureFields proves a retried run stops reporting
+// the previous attempt's failure as soon as it executes again. The failure
+// itself stays in the event log, not on the live run.
+func TestResumeClearsStaleFailureFields(t *testing.T) {
+	h := newHarness(t, flakyScript, nil)
+	run := mustStart(h, false)
+	if run.Status != storage.RunFailed || run.Error == "" || run.FinishedAt == "" {
+		t.Fatalf("first attempt = %s/%q finished=%q, want a recorded failure",
+			run.Status, run.Error, run.FinishedAt)
+	}
+
+	resumed, err := h.engine.Resume(h.proj, run.ID, false)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if resumed.Status != storage.RunAwaitingApproval || resumed.CurrentState != "discovery" {
+		t.Fatalf("resumed = %s/%s, want awaiting_approval/discovery", resumed.Status, resumed.CurrentState)
+	}
+	if resumed.Error != "" {
+		t.Errorf("a live run must not keep the previous error: %q", resumed.Error)
+	}
+	if resumed.FinishedAt != "" {
+		t.Errorf("a live run must not keep a finished timestamp: %q", resumed.FinishedAt)
 	}
 }
 

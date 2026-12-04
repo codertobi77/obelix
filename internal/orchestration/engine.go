@@ -568,6 +568,11 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		run.OwnerID = owner
 		run.PID = os.Getpid()
 		run.Feedback = "" // revision feedback is consumed by this attempt
+		// A retry starts a new attempt: the previous attempt's failure is
+		// already preserved in the event log, so the live run must not keep
+		// reporting it as current.
+		run.Error = ""
+		run.FinishedAt = ""
 		run.UpdatedAt = nowStr
 		if err := tx.UpdateRunRuntime(*run, prevStatus); err != nil {
 			return err
@@ -889,8 +894,15 @@ func (e *Engine) finishAttempt(proj *storage.Project, run *storage.WorkflowRun, 
 		run.Status = storage.RunPending
 		run.Error = ""
 		// A protected action category was already authorized before the
-		// agent ran; do not ask for a second, post-hoc approval.
-		if e.stepGateRequired(step) && !e.preApprovalGranted(run.ProjectID, run.ID, step) {
+		// agent ran; do not ask for a second, post-hoc approval. That
+		// pre-approval cannot substitute for a declared gate or for a
+		// criterion that only a human can verify after seeing the
+		// deliverable, so those still open a post-execution gate.
+		needsGate := e.stepGateRequired(step)
+		if needsGate && e.preApprovalGranted(run.ProjectID, run.ID, step) && !e.stepRequiresPostApproval(step) {
+			needsGate = false
+		}
+		if needsGate {
 			run.Status = storage.RunAwaitingApproval
 		}
 	}
@@ -1073,6 +1085,28 @@ func (e *Engine) checkPolicy() error {
 	return nil
 }
 
+// stepRequiresPostApproval reports whether the step needs a human decision
+// after its deliverable exists. A pre-execution authorization of a protected
+// action cannot satisfy this gate: it authorizes the action, not the result.
+func (e *Engine) stepRequiresPostApproval(step workflow.Step) bool {
+	if step.RequireApproval {
+		return true
+	}
+	for _, criterion := range step.ExitCriteria {
+		checked := false
+		for _, check := range step.Checks {
+			if check.Criterion == criterion {
+				checked = true
+				break
+			}
+		}
+		if !checked {
+			return true
+		}
+	}
+	return false
+}
+
 // stepGateRequired reports whether the step must pass a human approval
 // before advancing. A definition may ask for a gate itself, and
 // execution.require_approval_for additionally protects the configured
@@ -1082,7 +1116,10 @@ func (e *Engine) checkPolicy() error {
 // gate. Step ids use hyphens while categories use underscores, so both
 // sides are normalized before comparing.
 func (e *Engine) stepGateRequired(step workflow.Step) bool {
-	if step.RequireApproval {
+	// A criterion without a deterministic check is explicitly human-reviewed
+	// (workflow.Check's contract). Never advance it merely because the file
+	// omitted approval.required: the engine imposes this gate itself.
+	if e.stepRequiresPostApproval(step) {
 		return true
 	}
 	if e.deps.Cfg == nil {

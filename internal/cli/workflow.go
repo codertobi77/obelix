@@ -55,8 +55,10 @@ func projectWorkflowDir(cwd, home string) string {
 				// The workflows directory must not be a symlink either: a
 				// repository could point it at an arbitrary host directory.
 				workflows := filepath.Join(marker, "workflows")
-				if wf, err := os.Lstat(workflows); err == nil && wf.Mode()&os.ModeSymlink != 0 {
-					return ""
+				if wf, err := os.Lstat(workflows); err == nil {
+					if wf.Mode()&os.ModeSymlink != 0 || wf.IsDir() && wf.Mode().Perm()&0o002 != 0 {
+						return ""
+					}
 				}
 				return workflows
 			}
@@ -286,7 +288,13 @@ func newWorkflowValidateCmd(a *app.App, out io.Writer) *cobra.Command {
 				payload := map[string]any{"path": path, "valid": err == nil}
 				if err != nil {
 					payload["error"] = err.Error()
-					return printJSON(out, payload)
+					if printErr := printJSON(out, payload); printErr != nil {
+						return printErr
+					}
+					// The JSON payload reports the reason, but the exit
+					// status must still fail so scripts cannot treat an
+					// invalid definition as accepted.
+					return err
 				}
 				payload["id"] = decl.Metadata.ID
 				payload["version"] = decl.Metadata.Version

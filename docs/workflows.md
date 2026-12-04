@@ -269,8 +269,12 @@ Two kinds of gate exist:
   approval is pending the run is `awaiting_approval`, no task exists and no
   agent process is launched. Approving queues the step; the next
   `run resume` executes it. The granted action is not asked again after the
-  agent runs, so an irreversible action is never approved post hoc. Rejecting
-  fails the run with the revision feedback, like any other gate.
+  agent runs, so an irreversible action is never approved post hoc. A
+  pre-approval authorizes the action, not its result: if the same step also
+  declares a post-execution gate (`approval.required: true` or a criterion
+  without a deterministic check), that gate still opens once the deliverable
+  exists. Rejecting fails the run with the revision feedback, like any other
+  gate.
 
 These action categories are fixed engine policy: they do not depend on
 `require_approval_for` and a definition cannot opt out. The category is still
@@ -306,7 +310,9 @@ The guarantees above are structural and worth stating precisely:
   executes an immutable snapshot.
 - **Guaranteed for irreversible actions.** A step claiming `deployment`,
   `publishing` or `destructive_operations` is authorized before any task or
-  agent process exists, and is not re-approved afterwards.
+  agent process exists. That pre-approval is not a blank cheque: a declared
+  post-execution gate or an unchecked criterion on the same step still
+  requires a human decision on the result.
 - **Not guaranteed — category labelling.** The action categories are declared
   metadata. A *trusted* definition could describe a deployment as an ordinary
   step and keep only a post-execution gate. The engine mitigates this by
