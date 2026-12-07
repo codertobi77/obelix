@@ -7,3 +7,7 @@
 .kilo/plans/
 .env
 .DS_Store
+# Local agent tooling: machine-generated, never part of the project.
+.opencode/
+opencode.json
+AGENTS.md

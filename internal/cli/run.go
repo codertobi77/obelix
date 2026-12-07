@@ -57,6 +57,7 @@ func buildOrchestration(a *app.App) (*orchestrationEnv, error) {
 		Projects:  svc,
 		Artifacts: artifact.New(db, core.SystemClock()),
 		Clock:     core.SystemClock(),
+		Registry:  workflowRegistry(a),
 	})
 	return &orchestrationEnv{engine: engine, proj: proj}, nil
 }
@@ -77,27 +78,49 @@ func newRunStartCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 	var goal string
 	var noSkill bool
 	var asJSON bool
+	var workflowRef string
+	var trustWorkflow bool
 	cmd := &cobra.Command{
-		Use:   "start <step>",
+		Use:   "start [step]",
 		Short: "Start a workflow run and execute its first step",
-		Args:  cobra.ExactArgs(1),
+		Long: "Start a workflow run and execute its first step.\n\n" +
+			"The historical form `obelix run start discovery` keeps running the default\n" +
+			"workflow. `--workflow <id[@version]>` selects any declared workflow, e.g.\n" +
+			"`obelix run start --workflow product-discovery --goal \"...\"`.\n\n" +
+			"A workflow from the user or project library is untrusted data: it can\n" +
+			"influence the agent mission. Review the file first, then pass\n" +
+			"`--trust-workflow` to run it.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			step := strings.TrimSpace(args[0])
-			if step != "discovery" {
-				return fmt.Errorf("unknown step %q: v0.3 executes the discovery step (`obelix run start discovery`)", step)
+			legacyStep := ""
+			if len(args) == 1 {
+				legacyStep = strings.TrimSpace(args[0])
+			}
+			if legacyStep != "" && legacyStep != "discovery" {
+				return fmt.Errorf("unknown step %q: the legacy form only accepts \"discovery\"; use `obelix run start --workflow %s` to run a declared workflow", legacyStep, legacyStep)
+			}
+			if legacyStep != "" && workflowRef != "" {
+				return fmt.Errorf("give either the legacy `run start discovery` form or --workflow, not both")
 			}
 			env, err := buildOrchestration(a)
 			if err != nil {
 				return err
 			}
-			run, err := env.engine.Start(env.proj, goal, noSkill)
+			run, err := env.engine.StartWorkflow(env.proj, orchestration.StartOptions{
+				Ref:             strings.TrimSpace(workflowRef),
+				Goal:            goal,
+				NoSkill:         noSkill,
+				TrustNonBuiltin: trustWorkflow,
+			})
 			if err != nil {
-				return hintSkill(err, errOut)
+				return hintWorkflow(err, errOut)
 			}
 			return printRun(out, run, asJSON)
 		},
 	}
 	cmd.Flags().StringVar(&goal, "goal", "", "objective of the mission, handed to the agent in the context")
+	cmd.Flags().StringVar(&workflowRef, "workflow", "", "declared workflow to run (id or id@version); default: the built-in lifecycle slice")
+	cmd.Flags().BoolVar(&trustWorkflow, "trust-workflow", false, "reviewed and trust a user/project workflow definition, which may influence the agent")
 	cmd.Flags().BoolVar(&noSkill, "no-skill", false, "run on the department role alone when the suggested skill is unavailable")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	return cmd
@@ -137,7 +160,7 @@ func newRunCancelCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := env.engine.Cancel(strings.TrimSpace(args[0]), currentUserName()); err != nil {
+			if err := env.engine.Cancel(env.proj.ID, strings.TrimSpace(args[0]), currentUserName()); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "run %s cancelled\n", strings.TrimSpace(args[0]))
@@ -192,7 +215,13 @@ func newRunShowCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			run, err := db.GetRun(strings.TrimSpace(args[0]))
+			proj, err := project.New(db, core.SystemClock()).Current(a.Cwd)
+			if err != nil {
+				return err
+			}
+			// A run from another project is reported exactly like a
+			// missing one: inspection must not reveal foreign records.
+			run, err := db.GetRunForProject(proj.ID, strings.TrimSpace(args[0]))
 			if err != nil {
 				return err
 			}
@@ -298,6 +327,23 @@ func hintSkill(err error, errOut io.Writer) error {
 		fmt.Fprintln(errOut, "hint: install gstack, fix gstack.path, or pass --no-skill to run on the department role alone")
 	}
 	return err
+}
+
+// hintWorkflow adds actionable context to definition resolution errors
+// (unknown workflow, ambiguity, invalid file) without hiding the cause.
+func hintWorkflow(err error, errOut io.Writer) error {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "workflow not found"):
+		fmt.Fprintln(errOut, "hint: run `obelix workflow list` to see the available workflows")
+	case strings.Contains(msg, "defined in multiple sources"):
+		fmt.Fprintln(errOut, "hint: disambiguate with --workflow <id>@<version> and a unique id, or rename one definition")
+	case strings.Contains(msg, "invalid"):
+		fmt.Fprintln(errOut, "hint: run `obelix workflow validate <path>` to see every violation")
+	case strings.Contains(msg, "--trust-workflow"):
+		fmt.Fprintln(errOut, "hint: review the file with `obelix workflow show <id> --raw`, then pass --trust-workflow")
+	}
+	return hintSkill(err, errOut)
 }
 
 func currentUserName() string {

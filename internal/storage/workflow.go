@@ -75,6 +75,20 @@ func (s *Store) GetRun(id string) (*WorkflowRun, error) {
 	return &r, nil
 }
 
+// GetRunForProject returns a run only when it belongs to projectID. A run
+// from another project is reported exactly like a missing run: callers must
+// not be able to distinguish foreign records from absent ones.
+func (s *Store) GetRunForProject(projectID, id string) (*WorkflowRun, error) {
+	r, err := s.GetRun(id)
+	if err != nil {
+		return nil, err
+	}
+	if r.ProjectID != projectID {
+		return nil, fmt.Errorf("%w: run %q", ErrNotFound, id)
+	}
+	return r, nil
+}
+
 // UpdateRun persists the current state and status of a run.
 func (s *Store) UpdateRun(id, currentState, status, now string) error {
 	res, err := s.db.Exec(`UPDATE workflow_runs SET current_state = ?, status = ?, updated_at = ? WHERE id = ?`,
@@ -152,10 +166,11 @@ func (s *Store) GetWorkflow(id string) (*Workflow, error) {
 	return &w, nil
 }
 
-// EnsureWorkflow inserts the workflow definition for a project when absent
-// (unique per project and name) and returns the stored workflow ID. The
-// caller proposes an ID; on a concurrent insert the existing row wins.
-// Safe against races: a conflicting insert is ignored.
+// EnsureWorkflow inserts the workflow definition for a project when its id
+// is absent and returns the stored workflow ID. Names are not unique per
+// project: every run owns its own snapshot row, so the lookup returns the
+// oldest matching row only for legacy callers that still use this helper.
+// Safe against races: a conflicting id is ignored.
 func (s *Store) EnsureWorkflow(projectID, id, name, definitionJSON, now string) (string, error) {
 	_, err := s.db.Exec(`INSERT OR IGNORE INTO workflows (id, project_id, name, definition, created_at)
 		VALUES (?, ?, ?, ?, ?)`, id, projectID, name, definitionJSON, now)
@@ -163,7 +178,7 @@ func (s *Store) EnsureWorkflow(projectID, id, name, definitionJSON, now string) 
 		return "", fmt.Errorf("ensure workflow: %w", err)
 	}
 	var stored string
-	if err := s.db.QueryRow(`SELECT id FROM workflows WHERE project_id = ? AND name = ?`, projectID, name).Scan(&stored); err != nil {
+	if err := s.db.QueryRow(`SELECT id FROM workflows WHERE project_id = ? AND name = ? ORDER BY created_at, id LIMIT 1`, projectID, name).Scan(&stored); err != nil {
 		return "", fmt.Errorf("ensure workflow: %w", err)
 	}
 	return stored, nil

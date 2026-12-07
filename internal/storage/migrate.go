@@ -160,6 +160,17 @@ var migrations = []migration{
 			`ALTER TABLE approvals ADD COLUMN step TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		// Version 5 indexes the per-run workflow snapshots: retention and
+		// project/name lookups no longer scan the table. The (project_id,
+		// name) index is deliberately non-unique: every run owns its own
+		// immutable snapshot row, so names repeat by design.
+		Version: 5,
+		Stmts: []string{
+			`CREATE INDEX idx_workflows_created ON workflows(created_at)`,
+			`CREATE INDEX idx_workflows_project_name ON workflows(project_id, name)`,
+		},
+	},
 }
 
 // Migrate applies all pending migrations in order, each inside a

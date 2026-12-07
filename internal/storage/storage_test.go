@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -263,5 +264,83 @@ func TestArtifactAndAgent(t *testing.T) {
 	}
 	if agents[0].DetectedVersion != "1.2.3" {
 		t.Errorf("agent version after upsert = %q", agents[0].DetectedVersion)
+	}
+}
+
+// TestScopedGettersHideForeignRecords proves the project-scoped getters
+// return the exact ErrNotFound shape for a foreign record, so a caller
+// cannot tell a run or approval of another project from a missing one.
+func TestScopedGettersHideForeignRecords(t *testing.T) {
+	s, _ := openTestStore(t)
+	for _, p := range []Project{
+		{ID: "prj_1", Name: "alpha", RootPath: "/tmp/alpha", CreatedAt: "t", UpdatedAt: "t"},
+		{ID: "prj_2", Name: "beta", RootPath: "/tmp/beta", CreatedAt: "t", UpdatedAt: "t"},
+	} {
+		if err := s.CreateProject(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.CreateWorkflow(Workflow{ID: "wfl_1", ProjectID: "prj_1", Name: "standard", CreatedAt: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateRun(WorkflowRun{ID: "run_1", WorkflowID: "wfl_1", ProjectID: "prj_1", CurrentState: "discovery", Status: "pending", StartedAt: "t", UpdatedAt: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateApproval(Approval{ID: "apr_1", ProjectID: "prj_1", RunID: "run_1", Kind: "workflow_step", Subject: "brief", Status: "pending", CreatedAt: "t"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if r, err := s.GetRunForProject("prj_1", "run_1"); err != nil || r.ID != "run_1" {
+		t.Fatalf("own run = %v, %v", r, err)
+	}
+	foreignRun, foreignRunErr := s.GetRunForProject("prj_2", "run_1")
+	if foreignRun != nil || !errors.Is(foreignRunErr, ErrNotFound) {
+		t.Fatalf("foreign run = %v, %v; want nil, ErrNotFound", foreignRun, foreignRunErr)
+	}
+	missingRun, missingRunErr := s.GetRunForProject("prj_2", "run_missing")
+	if missingRun != nil || !errors.Is(missingRunErr, ErrNotFound) {
+		t.Fatalf("missing run = %v, %v; want nil, ErrNotFound", missingRun, missingRunErr)
+	}
+	// Both errors are produced by distinct calls, so neither may be
+	// overwritten before the comparison. The only permitted difference is
+	// the identifier the caller supplied: a foreign run must not add its
+	// project, status or path to the message.
+	assertIndistinguishable(t, "run", "run_1", foreignRunErr, "run_missing", missingRunErr)
+
+	if a, err := s.GetApprovalForProject("prj_1", "apr_1"); err != nil || a.ID != "apr_1" {
+		t.Fatalf("own approval = %v, %v", a, err)
+	}
+	foreignApproval, foreignApprovalErr := s.GetApprovalForProject("prj_2", "apr_1")
+	if foreignApproval != nil || !errors.Is(foreignApprovalErr, ErrNotFound) {
+		t.Fatalf("foreign approval = %v, %v; want nil, ErrNotFound", foreignApproval, foreignApprovalErr)
+	}
+	missingApproval, missingApprovalErr := s.GetApprovalForProject("prj_2", "apr_missing")
+	if missingApproval != nil || !errors.Is(missingApprovalErr, ErrNotFound) {
+		t.Fatalf("missing approval = %v, %v; want nil, ErrNotFound", missingApproval, missingApprovalErr)
+	}
+	assertIndistinguishable(t, "approval", "apr_1", foreignApprovalErr, "apr_missing", missingApprovalErr)
+}
+
+// assertIndistinguishable proves a foreign record and an absent one are
+// reported identically apart from the identifier the caller passed in: each
+// message must be exactly `not found: <kind> "<the id the caller supplied>"`,
+// so a foreign record cannot leak its project, status or contents.
+func assertIndistinguishable(t *testing.T, kind, foreignID string, foreignErr error, missingID string, missingErr error) {
+	t.Helper()
+	for _, tc := range []struct {
+		label string
+		id    string
+		err   error
+	}{
+		{"foreign", foreignID, foreignErr},
+		{"missing", missingID, missingErr},
+	} {
+		want := fmt.Sprintf("not found: %s %q", kind, tc.id)
+		if tc.err == nil || tc.err.Error() != want {
+			t.Errorf("%s %s error = %v, want %q", tc.label, kind, tc.err, want)
+		}
+	}
+	if foreignErr.Error() == missingErr.Error() {
+		t.Fatalf("the two lookups must be distinct calls with distinct ids, got %q twice", foreignErr)
 	}
 }

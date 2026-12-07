@@ -135,6 +135,23 @@ func TestEvaluateRejectsEchoedRequirements(t *testing.T) {
 	}
 }
 
+// TestEvaluateRequiresExactHeading proves a longer heading does not satisfy a
+// required shorter heading ("## Objectives and scope" must not pass
+// "## Objectives"), nor does a lower-level heading.
+func TestEvaluateRequiresExactHeading(t *testing.T) {
+	e := newEnv(t)
+	e.addArtifact(t, "run_1", "brief", "discovery", "## Objectives and scope\n\nToo broad.\n\n### Objectives\n\nWrong level.\n")
+	res, err := Evaluate(e.proj, "run_1", []workflow.Check{
+		{Criterion: "opportunity brief captured", Kind: workflow.CheckArtifactExists, Artifact: "brief", Contains: []string{"## Objectives"}},
+	}, e.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[0].Status != storage.EvidenceFailed {
+		t.Fatalf("a longer or lower-level heading must not satisfy an exact heading: %+v", res)
+	}
+}
+
 func TestEvaluateUnknownCheckKind(t *testing.T) {
 	e := newEnv(t)
 	if _, err := Evaluate(e.proj, "run_1", []workflow.Check{
@@ -179,5 +196,33 @@ func TestEvaluateMissingFileOnDisk(t *testing.T) {
 	}
 	if res[0].Status != storage.EvidenceFailed || !strings.Contains(res[0].Detail, "unreadable") {
 		t.Fatalf("results = %+v", res)
+	}
+}
+
+func TestContentHasMarkerIgnoresFencedCode(t *testing.T) {
+	content := "## Introduction\n\n" +
+		"```markdown\n## Objectives\n```\n\n" +
+		"~~~\n## Objectives\n~~~\n"
+	if contentHasMarker(content, "## Objectives") {
+		t.Fatal("a heading quoted inside a fenced code block must not satisfy the check")
+	}
+	content += "\n## Objectives\n"
+	if !contentHasMarker(content, "## Objectives") {
+		t.Fatal("a real heading must satisfy the check")
+	}
+}
+
+func TestContentHasMarkerNormalizesHeading(t *testing.T) {
+	for _, content := range []string{
+		"## Objectives ##\n",
+		"## Objectives   \n",
+		"## Objectives ##   \n",
+	} {
+		if !contentHasMarker(content, "## Objectives") {
+			t.Errorf("heading %q must satisfy the check", content)
+		}
+	}
+	if contentHasMarker("## Objectives and scope\n", "## Objectives") {
+		t.Fatal("a longer heading must not satisfy the check")
 	}
 }

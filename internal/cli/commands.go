@@ -339,7 +339,7 @@ func newWorkflowsCmd(a *app.App, out io.Writer) *cobra.Command {
 		Short: "Show the available workflows",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			def := workflow.Standard()
-			note := "workflow execution is planned for v0.2; structures and transitions are implemented"
+			note := "these are the canonical lifecycle steps; `obelix workflow list` shows the runnable declarative definitions"
 			if asJSON {
 				return printJSON(out, map[string]any{"workflows": []workflow.Definition{def}, "note": note})
 			}

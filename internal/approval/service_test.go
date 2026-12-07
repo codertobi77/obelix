@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -61,17 +62,17 @@ func TestDecideLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Decide(a.ID, true, "", ""); err == nil {
+	if _, err := svc.Decide("prj_1", a.ID, true, "", ""); err == nil {
 		t.Error("decision without actor must fail")
 	}
-	decided, err := svc.Decide(a.ID, true, "tobi", "ship it")
+	decided, err := svc.Decide("prj_1", a.ID, true, "tobi", "ship it")
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
 	if decided.Status != StatusApproved || decided.DecidedBy != "tobi" {
 		t.Errorf("decided = %+v", decided)
 	}
-	if _, err := svc.Decide(a.ID, false, "tobi", ""); err == nil {
+	if _, err := svc.Decide("prj_1", a.ID, false, "tobi", ""); err == nil {
 		t.Error("deciding twice must fail")
 	}
 	events, err := store.ListEvents("prj_1", 0)
@@ -93,5 +94,33 @@ func TestRequestValidation(t *testing.T) {
 	}
 	if _, err := svc.Request("prj_1", "deployment", "", ""); err == nil {
 		t.Error("empty subject must fail")
+	}
+}
+
+// TestDecideRefusesForeignProject proves a decision on another project's
+// approval is reported as missing and writes nothing: no status change and
+// no event.
+func TestDecideRefusesForeignProject(t *testing.T) {
+	svc, store := newTestService(t, []string{"deployment"})
+	a, err := svc.Request("prj_1", "deployment", "push to production", "release v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Decide("prj_2", a.ID, true, "tobi", ""); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("foreign decision = %v, want storage.ErrNotFound", err)
+	}
+	stored, err := store.GetApproval(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != StatusPending || stored.DecidedBy != "" {
+		t.Errorf("foreign decision must not mutate the approval: %+v", stored)
+	}
+	events, err := store.ListEvents("prj_1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Kind != "approval.requested" {
+		t.Errorf("foreign decision must not write an event: %+v", events)
 	}
 }

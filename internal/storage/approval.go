@@ -28,6 +28,21 @@ func (s *Store) GetApproval(id string) (*Approval, error) {
 	return &a, nil
 }
 
+// GetApprovalForProject returns an approval only when it belongs to
+// projectID. An approval from another project is reported exactly like a
+// missing one: callers must not be able to distinguish foreign records from
+// absent ones.
+func (s *Store) GetApprovalForProject(projectID, id string) (*Approval, error) {
+	a, err := s.GetApproval(id)
+	if err != nil {
+		return nil, err
+	}
+	if a.ProjectID != projectID {
+		return nil, fmt.Errorf("%w: approval %q", ErrNotFound, id)
+	}
+	return a, nil
+}
+
 // UpdateApprovalDecision records the decision of an approval. The SQL
 // guard makes double decisions impossible at the storage layer.
 func (s *Store) UpdateApprovalDecision(id, status, decidedBy, decidedAt, note string) error {
