@@ -4,6 +4,85 @@ All notable changes to ΦBelix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 semantic versioning.
 
+## 0.5.1 — Project Isolation & Effective Gates
+
+A focused patch release that closes the v0.5.0 audit findings. The workflow
+model and snapshots are unchanged; approvals keep the same enforcement and are
+now reported accurately by inspection. One policy defect is fixed: a
+pre-execution authorization used to suppress a *different* configured
+category's post-execution review on the same step.
+
+### Fixed
+
+- **Run and approval commands are project-scoped**: `run show`, `run cancel`,
+  `approvals show`, `approvals approve` and `approvals reject` resolve the
+  record inside the active project at the application/service boundary. An
+  identifier from another project is reported exactly like a missing one —
+  no existence, name, path, status or content is revealed — and a failed
+  ownership check mutates nothing (no status change, no evidence promotion,
+  no event). `run resume` keeps its existing ownership check.
+- **Inspection displays effective approval gates**: `workflow show`,
+  `workflow inspect` and `workflow compose` now show every gate the engine
+  will enforce, with its timing and reason: declared post-execution review,
+  fixed pre-execution authorization of `deployment`, `publishing` and
+  `destructive_operations`, human review of an unchecked criterion, and
+  post-execution review of a configured protected category. Composed
+  workflows display post-composition (namespaced) gates.
+  `workflow show --raw` remains declaration-only.
+
+### Added
+
+- **`internal/workflowpolicy`**: one read-only evaluation of the effective
+  gates, shared by the orchestration engine and the inspection commands, so
+  execution and display cannot drift into two approval policies.
+- **`effective_gates` in `--json`**: `workflow show`, `inspect` and `compose`
+  expose an additive per-step array (`phase`, `source`, `category`,
+  `categories`, `criterion`) plus `pre_categories` and `post_categories`
+  listing every applicable category, alongside the existing definition
+  payload. A step claiming several configured categories gets one review and
+  reports them all. Output is read-only and never creates an approval or
+  mutates a run.
+
+### Changed
+
+- **Approval policy centralised**: `stepGateRequired`,
+  `stepRequiresPostApproval`, `stepNeedsPreApproval`, `stepCategories` and the
+  duplicated category normalization moved into `internal/workflowpolicy`; the
+  engine now evaluates that package instead of private copies. A granted
+  pre-approval still covers a category's post gate but never a declared
+  approval or an unchecked criterion.
+- **A pre-approval covers only its own category**: previously any step with a
+  pre-execution action silently dropped the post-execution review of a
+  *different* configured category it also claimed. A step such as
+  `deployment-architecture` (or a `deployment` step declaring
+  `approval.category: architecture`) now requires the `deployment`
+  authorization *and* the `architecture` review; the run cannot reach
+  `completed` until both are granted. A category that is both a fixed
+  pre-execution action and configured in `require_approval_for` is still
+  authorized only once, before execution. The post gate is decided when a
+  step finishes, so a run started under 0.5.0 and resumed under 0.5.1 also
+  gets the review it used to skip: the change tightens, and never weakens, an
+  existing run. Which reviews a run needs still follows the active
+  `execution.require_approval_for` when the gate is evaluated, exactly as in
+  0.5.0.
+- **`approvals list` requires an active project**: it fails closed like
+  `run list` instead of falling back to a global listing of every project's
+  approvals when no project resolves.
+- **`Engine.Cancel`, `Engine.OnApprovalDecided` and `approval.Service.Decide`
+  take the active project ID**; package callers and tests updated. Storage
+  gains `GetRunForProject` and `GetApprovalForProject`, which map a foreign
+  record to the canonical `storage.ErrNotFound`.
+- **`make build` stamps 0.5.1** (`Makefile` `VERSION` was still 0.4.0, so the
+  documented build path produced a binary reporting the previous release).
+
+### Documentation
+
+- `docs/workflows.md`: effective-gate display, category-scoped pre-approvals,
+  project isolation of listings and the limits of all three (not a sandbox,
+  not multi-tenant confidentiality).
+- `docs/architecture.md`: the `internal/workflowpolicy` module and the
+  shared approval-policy flow.
+
 ## 0.5.0 — Workflow Extensibility
 
 Workflows can now be declared in YAML, composed from one another, and run

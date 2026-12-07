@@ -5,11 +5,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/obelix-agency/obelix/internal/app"
 	"github.com/obelix-agency/obelix/internal/workflow"
 	"github.com/obelix-agency/obelix/internal/workflowdef"
+	"github.com/obelix-agency/obelix/internal/workflowpolicy"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -165,6 +167,80 @@ func resolveWorkflowRef(a *app.App, ref, source string) (*workflow.Definition, e
 	return reg.ResolveFrom(ref, source)
 }
 
+// requiredApprovalCategories returns the post-execution categories the
+// engine protects. A nil configuration protects none beyond the
+// definition's own gates.
+func requiredApprovalCategories(a *app.App) []string {
+	if cfg := a.Cfg(); cfg != nil {
+		return cfg.Execution.RequireApprovalFor
+	}
+	return nil
+}
+
+// workflowJSON keeps the existing definition fields and adds the effective
+// approval gates the engine will enforce.
+type workflowJSON struct {
+	*workflow.Definition
+	EffectiveGates []stepGatesJSON `json:"effective_gates"`
+}
+
+// stepGatesJSON pairs a resolved step id with its effective policy.
+type stepGatesJSON struct {
+	Step string `json:"step"`
+	workflowpolicy.StepGates
+}
+
+// effectiveGates evaluates every resolved step with the same shared policy
+// the engine applies. For a composed workflow these are the post-composition
+// steps, not the original block declarations.
+func effectiveGates(def *workflow.Definition, requireApprovalFor []string) []stepGatesJSON {
+	gates := make([]stepGatesJSON, 0, len(def.Steps))
+	for _, s := range def.Steps {
+		gates = append(gates, stepGatesJSON{
+			Step:      string(s.State),
+			StepGates: workflowpolicy.Evaluate(s, requireApprovalFor),
+		})
+	}
+	return gates
+}
+
+// gateSummary renders effective gates in a compact human-readable form.
+// A gate that covers several categories lists them all, so the display
+// never hides an applicable category behind the first one.
+func gateSummary(g workflowpolicy.StepGates) string {
+	parts := make([]string, 0, len(g.Gates))
+	for _, gate := range g.Gates {
+		switch gate.Source {
+		case workflowpolicy.SourceDeclared:
+			parts = append(parts, "post-review (declared)")
+		case workflowpolicy.SourceUncheckedCriterion:
+			parts = append(parts, fmt.Sprintf("post-review (unchecked criterion %q)", gate.Criterion))
+		case workflowpolicy.SourceProtectedAction:
+			parts = append(parts, fmt.Sprintf("pre-approval (protected %s)", quoteCategories("action", gate)))
+		case workflowpolicy.SourceProtectedCategory:
+			parts = append(parts, fmt.Sprintf("post-review (protected %s)", quoteCategories("category", gate)))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// quoteCategories renders the categories of one gate as
+// `category "a"` for a single value and `categories "a", "b"` for several.
+func quoteCategories(kind string, gate workflowpolicy.Gate) string {
+	categories := gate.Categories
+	if len(categories) == 0 && gate.Category != "" {
+		categories = []string{gate.Category}
+	}
+	quoted := make([]string, 0, len(categories))
+	for _, category := range categories {
+		quoted = append(quoted, strconv.Quote(category))
+	}
+	if len(categories) > 1 {
+		return "categories " + strings.Join(quoted, ", ")
+	}
+	return kind + " " + strings.Join(quoted, ", ")
+}
+
 func newWorkflowShowCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 	var asJSON bool
 	var source string
@@ -194,9 +270,12 @@ func newWorkflowShowCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 				return nil
 			}
 			if asJSON {
-				return printJSON(out, def)
+				return printJSON(out, workflowJSON{
+					Definition:     def,
+					EffectiveGates: effectiveGates(def, requiredApprovalCategories(a)),
+				})
 			}
-			writeWorkflowText(out, def)
+			writeWorkflowText(out, def, requiredApprovalCategories(a))
 			return nil
 		},
 	}
@@ -237,6 +316,7 @@ func newWorkflowInspectCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 					} else {
 						payload["status"] = "valid"
 						payload["definition"] = def
+						payload["effective_gates"] = effectiveGates(def, requiredApprovalCategories(a))
 					}
 				}
 				return printJSON(out, payload)
@@ -255,7 +335,7 @@ func newWorkflowInspectCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 				return err
 			}
 			fmt.Fprintln(out)
-			writeWorkflowText(out, def)
+			writeWorkflowText(out, def, requiredApprovalCategories(a))
 			return nil
 		},
 	}
@@ -330,7 +410,10 @@ func newWorkflowComposeCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSON(out, map[string]any{"workflow": def})
+				return printJSON(out, map[string]any{
+					"workflow":        def,
+					"effective_gates": effectiveGates(def, requiredApprovalCategories(a)),
+				})
 			}
 			fmt.Fprintf(out, "composed workflow %q — %d steps\n\n", def.Name, len(def.Steps))
 			for i, s := range def.Steps {
@@ -338,8 +421,8 @@ func newWorkflowComposeCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 				if len(s.Upstream) > 0 {
 					fmt.Fprintf(out, " [upstream: %s]", strings.Join(s.Upstream, ", "))
 				}
-				if s.RequireApproval {
-					fmt.Fprint(out, " [approval required]")
+				if gates := workflowpolicy.Evaluate(s, requiredApprovalCategories(a)); len(gates.Gates) > 0 {
+					fmt.Fprintf(out, " [gates: %s]", gateSummary(gates))
 				}
 				fmt.Fprintln(out)
 			}
@@ -388,8 +471,9 @@ func rawDeclaration(a *app.App, ref, source string) (*workflowdef.Decl, error) {
 	return entry.Decl, nil
 }
 
-// writeWorkflowText renders the resolved steps of a Definition.
-func writeWorkflowText(out io.Writer, def *workflow.Definition) {
+// writeWorkflowText renders the resolved steps of a Definition together with
+// the effective approval gates the engine will enforce.
+func writeWorkflowText(out io.Writer, def *workflow.Definition, requireApprovalFor []string) {
 	title := def.Name
 	if def.ID != "" && def.ID != def.Name {
 		title = def.Name + " (" + def.ID + "@" + def.Version + ")"
@@ -408,8 +492,8 @@ func writeWorkflowText(out io.Writer, def *workflow.Definition) {
 		if s.SkillOptional {
 			fmt.Fprint(out, " [skill optional]")
 		}
-		if s.RequireApproval {
-			fmt.Fprint(out, " [approval required]")
+		if gates := workflowpolicy.Evaluate(s, requireApprovalFor); len(gates.Gates) > 0 {
+			fmt.Fprintf(out, " [gates: %s]", gateSummary(gates))
 		}
 		if len(s.Upstream) > 0 {
 			fmt.Fprintf(out, " [upstream: %s]", strings.Join(s.Upstream, ", "))

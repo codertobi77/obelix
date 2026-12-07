@@ -75,6 +75,20 @@ func (s *Store) GetRun(id string) (*WorkflowRun, error) {
 	return &r, nil
 }
 
+// GetRunForProject returns a run only when it belongs to projectID. A run
+// from another project is reported exactly like a missing run: callers must
+// not be able to distinguish foreign records from absent ones.
+func (s *Store) GetRunForProject(projectID, id string) (*WorkflowRun, error) {
+	r, err := s.GetRun(id)
+	if err != nil {
+		return nil, err
+	}
+	if r.ProjectID != projectID {
+		return nil, fmt.Errorf("%w: run %q", ErrNotFound, id)
+	}
+	return r, nil
+}
+
 // UpdateRun persists the current state and status of a run.
 func (s *Store) UpdateRun(id, currentState, status, now string) error {
 	res, err := s.db.Exec(`UPDATE workflow_runs SET current_state = ?, status = ?, updated_at = ? WHERE id = ?`,

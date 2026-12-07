@@ -21,6 +21,7 @@ import (
 	"github.com/obelix-agency/obelix/internal/skill"
 	"github.com/obelix-agency/obelix/internal/storage"
 	"github.com/obelix-agency/obelix/internal/workflow"
+	"github.com/obelix-agency/obelix/internal/workflowpolicy"
 )
 
 // successScript reads the mission from stdin, stores it in $1 and emits a
@@ -398,7 +399,7 @@ func TestApproveAdvancesToSpecification(t *testing.T) {
 	run := mustStart(h, false)
 	approvalID := pendingApprovalID(h, run.ID)
 
-	updated, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", "")
+	updated, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", "")
 	if err != nil {
 		t.Fatalf("OnApprovalDecided: %v", err)
 	}
@@ -421,11 +422,11 @@ func TestDoubleApproveIsRefused(t *testing.T) {
 	h := newHarness(t, successScript, nil)
 	run := mustStart(h, false)
 	approvalID := pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	before := mustGetRun(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err == nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err == nil {
 		t.Fatal("second approval decision must be refused")
 	}
 	after := mustGetRun(h, run.ID)
@@ -439,7 +440,7 @@ func TestRejectRequestsRevisionAndResumeAppliesIt(t *testing.T) {
 	run := mustStart(h, false)
 	approvalID := pendingApprovalID(h, run.ID)
 
-	updated, err := h.engine.OnApprovalDecided(approvalID, false, "tobi", "add market numbers")
+	updated, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, false, "tobi", "add market numbers")
 	if err != nil {
 		t.Fatalf("OnApprovalDecided: %v", err)
 	}
@@ -518,7 +519,7 @@ func TestResumeRefusedWhileLockHeld(t *testing.T) {
 	h := newHarness(t, successScript, nil)
 	run := mustStart(h, false)
 	approvalID := pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	pending := mustGetRun(h, run.ID)
@@ -554,20 +555,20 @@ func TestResumeAwaitingApprovalRefused(t *testing.T) {
 func TestCancelTransitions(t *testing.T) {
 	h := newHarness(t, failScript, nil)
 	run := mustStart(h, false)
-	if err := h.engine.Cancel(run.ID, "tobi"); err != nil {
+	if err := h.engine.Cancel(h.proj.ID, run.ID, "tobi"); err != nil {
 		t.Fatalf("Cancel from failed: %v", err)
 	}
 	got := mustGetRun(h, run.ID)
 	if got.Status != storage.RunCancelled {
 		t.Fatalf("status = %s, want cancelled", got.Status)
 	}
-	if err := h.engine.Cancel(run.ID, "tobi"); err == nil {
+	if err := h.engine.Cancel(h.proj.ID, run.ID, "tobi"); err == nil {
 		t.Error("cancelling a cancelled run must be refused")
 	}
 
 	h2 := newHarness(t, successScript, nil)
 	run2 := mustStart(h2, false)
-	if err := h2.engine.Cancel(run2.ID, "tobi"); err == nil {
+	if err := h2.engine.Cancel(h2.proj.ID, run2.ID, "tobi"); err == nil {
 		t.Error("cancelling an awaiting_approval run must be refused")
 	}
 }
@@ -576,7 +577,7 @@ func TestStartCreatesNewRunEachTime(t *testing.T) {
 	h := newHarness(t, successScript, nil)
 	first := mustStart(h, false)
 	approvalID := pendingApprovalID(h, first.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	second, err := h.engine.Start(h.proj, "another goal", false)
@@ -607,7 +608,7 @@ func TestCancelRefusedWhileRunning(t *testing.T) {
 	}
 	defer release()
 
-	cancelErr := h.engine.Cancel(run.ID, "tobi")
+	cancelErr := h.engine.Cancel(h.proj.ID, run.ID, "tobi")
 	if cancelErr == nil || !strings.Contains(cancelErr.Error(), "executing") {
 		t.Fatalf("Cancel while running = %v, want an execution refusal", cancelErr)
 	}
@@ -624,7 +625,7 @@ func TestRejectWithoutNoteResumesPlainly(t *testing.T) {
 
 	// Reject without feedback: the run records the refusal but no
 	// revision instructions.
-	updated, err := h.engine.OnApprovalDecided(approvalID, false, "tobi", "")
+	updated, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, false, "tobi", "")
 	if err != nil {
 		t.Fatalf("OnApprovalDecided: %v", err)
 	}
@@ -700,7 +701,7 @@ func TestOnApprovalRefusesForeignStep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := h.engine.OnApprovalDecided(foreign.ID, true, "tobi", ""); err == nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, foreign.ID, true, "tobi", ""); err == nil {
 		t.Fatal("an approval for another step must be refused")
 	}
 	evidence, _ := h.store.ListEvidence(run.ID, "discovery")
@@ -727,7 +728,7 @@ func TestFullFourStepRun(t *testing.T) {
 			t.Fatalf("step %s: run = %s/%s, want awaiting_approval/%s", step, run.Status, run.CurrentState, step)
 		}
 		approvalID := pendingApprovalID(h, run.ID)
-		updated, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", "")
+		updated, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", "")
 		if err != nil {
 			t.Fatalf("approve %s: %v", step, err)
 		}
@@ -789,7 +790,7 @@ func TestLegacyTwoStepSlicePreserved(t *testing.T) {
 		t.Fatalf("run = %s/%s", resumed.Status, resumed.CurrentState)
 	}
 	approvalID := pendingApprovalID(h, legacy.ID)
-	after, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", "")
+	after, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +805,7 @@ func TestLegacyTwoStepSlicePreserved(t *testing.T) {
 		t.Fatalf("specification = %s/%s", resumed.Status, resumed.CurrentState)
 	}
 	approvalID = pendingApprovalID(h, legacy.ID)
-	final, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", "")
+	final, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -820,7 +821,7 @@ func TestDesignReceivesUpstream(t *testing.T) {
 	h := newHarness(t, successScript, nil)
 	run := mustStart(h, false)
 	approvalID := pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	// Specification runs (no upstream of its own).
@@ -828,7 +829,7 @@ func TestDesignReceivesUpstream(t *testing.T) {
 		t.Fatal(err)
 	}
 	approvalID = pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	// Design runs: it must receive the brief and the specification.
@@ -872,7 +873,7 @@ func TestArchitectureReceivesUpstream(t *testing.T) {
 	var err error
 	for i := 0; i < 3; i++ {
 		approvalID := pendingApprovalID(h, run.ID)
-		if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+		if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 			t.Fatal(err)
 		}
 		if run, err = h.engine.Resume(h.proj, run.ID, false); err != nil {
@@ -907,7 +908,7 @@ func TestUpstreamIsolatedPerRunAndProject(t *testing.T) {
 	h := newHarness(t, successScript, nil)
 	run := mustStart(h, false)
 	approvalID := pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -939,7 +940,7 @@ func TestUpstreamIsolatedPerRunAndProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	approvalID = pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	// Design has upstream: the foreign artifacts must not leak into its
@@ -967,14 +968,14 @@ func TestUpstreamIntegrityFailsBeforeAgent(t *testing.T) {
 	h := newHarness(t, successScript, nil)
 	run := mustStart(h, false)
 	approvalID := pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	approvalID = pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	pending := mustGetRun(h, run.ID)
@@ -1027,14 +1028,14 @@ func TestUpstreamMissingFailsBeforeAgent(t *testing.T) {
 	h := newHarness(t, successScript, nil)
 	run := mustStart(h, false)
 	approvalID := pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	approvalID = pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	arts, _ := h.store.ListArtifacts(h.proj.ID)
@@ -1059,14 +1060,14 @@ func TestUpstreamMissingFailsBeforeAgent(t *testing.T) {
 	h2 := newHarness(t, successScript, nil)
 	run2 := mustStart(h2, false)
 	approvalID2 := pendingApprovalID(h2, run2.ID)
-	if _, err := h2.engine.OnApprovalDecided(approvalID2, true, "tobi", ""); err != nil {
+	if _, err := h2.engine.OnApprovalDecided(h2.proj.ID, approvalID2, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h2.engine.Resume(h2.proj, run2.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	approvalID2 = pendingApprovalID(h2, run2.ID)
-	if _, err := h2.engine.OnApprovalDecided(approvalID2, true, "tobi", ""); err != nil {
+	if _, err := h2.engine.OnApprovalDecided(h2.proj.ID, approvalID2, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := h2.store.ListArtifacts(run2.ProjectID)
@@ -1099,14 +1100,14 @@ func TestApprovalDoesNotBlessTamperedArtifact(t *testing.T) {
 	run := mustStart(h, false)
 	// Approve discovery and specification: the run waits on Design.
 	approvalID := pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.engine.Resume(h.proj, run.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	approvalID = pendingApprovalID(h, run.ID)
-	if _, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", ""); err != nil {
+	if _, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1127,7 +1128,7 @@ func TestApprovalDoesNotBlessTamperedArtifact(t *testing.T) {
 
 	// The approval records the human decision, but it does not bless the
 	// modified artifact: Architecture's collection must reject it.
-	updated, err := h.engine.OnApprovalDecided(approvalID, true, "tobi", "")
+	updated, err := h.engine.OnApprovalDecided(h.proj.ID, approvalID, true, "tobi", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1278,17 +1279,17 @@ func TestStepCategoriesMatchIdSegments(t *testing.T) {
 	}
 	for _, tc := range cases {
 		found := false
-		for _, got := range stepCategories(tc.step) {
+		for _, got := range workflowpolicy.Categories(tc.step) {
 			if got == tc.want {
 				found = true
 			}
 		}
 		if !found {
 			t.Errorf("step %q + category %q: categories %v miss %q",
-				tc.step.State, tc.step.ApprovalCategory, stepCategories(tc.step), tc.want)
+				tc.step.State, tc.step.ApprovalCategory, workflowpolicy.Categories(tc.step), tc.want)
 		}
 	}
-	if cats := stepCategories(workflow.Step{State: "harmless"}); len(cats) != 0 {
+	if cats := workflowpolicy.Categories(workflow.Step{State: "harmless"}); len(cats) != 0 {
 		t.Errorf("unprotected step categories = %v, want none", cats)
 	}
 }
@@ -1350,5 +1351,62 @@ func TestTruncateKeepsUTF8Valid(t *testing.T) {
 	// A rune that exactly fits the budget is kept whole.
 	if out := truncate("🎯🎯", 8); !strings.HasPrefix(out, "🎯🎯") {
 		t.Fatalf("runes that fit must be kept, got %q", out)
+	}
+}
+
+// TestCancelRefusesRunFromAnotherProject proves cancellation is scoped to the
+// active project: a foreign run is reported as missing and is never mutated.
+func TestCancelRefusesRunFromAnotherProject(t *testing.T) {
+	h := newHarness(t, failScript, nil)
+	run := mustStart(h, false)
+	before := mustGetRun(h, run.ID)
+
+	other, err := h.depsProjects().Init(t.TempDir())
+	if err != nil {
+		t.Fatalf("Init other project: %v", err)
+	}
+	if err := h.engine.Cancel(other.ID, run.ID, "tobi"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("Cancel = %v, want storage.ErrNotFound", err)
+	}
+	after := mustGetRun(h, run.ID)
+	if after.Status != before.Status || after.FinishedAt != before.FinishedAt || after.UpdatedAt != before.UpdatedAt {
+		t.Errorf("foreign cancel must not mutate the run: before %+v after %+v", before, after)
+	}
+	if events := runEvents(h, run.ID); hasEventKind(events, "run.cancelled") {
+		t.Errorf("foreign cancel must not write an event: %+v", events)
+	}
+}
+
+// TestOnApprovalDecidedRefusesApprovalFromAnotherProject proves a decision is
+// scoped to the active project: a foreign approval is reported as missing,
+// stays pending and promotes no evidence.
+func TestOnApprovalDecidedRefusesApprovalFromAnotherProject(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+	approvalID := pendingApprovalID(h, run.ID)
+	other, err := h.depsProjects().Init(t.TempDir())
+	if err != nil {
+		t.Fatalf("Init other project: %v", err)
+	}
+
+	if _, err := h.engine.OnApprovalDecided(other.ID, approvalID, true, "tobi", ""); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("OnApprovalDecided = %v, want storage.ErrNotFound", err)
+	}
+	a, err := h.store.GetApproval(approvalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Status != "pending" || a.DecidedBy != "" {
+		t.Errorf("foreign decision must not mutate the approval: %+v", a)
+	}
+	after := mustGetRun(h, run.ID)
+	if after.Status != storage.RunAwaitingApproval || after.CurrentState != "discovery" {
+		t.Errorf("foreign decision must not advance the run: %+v", after)
+	}
+	evidence, _ := h.store.ListEvidence(run.ID, "discovery")
+	for _, e := range evidence {
+		if e.Mechanism == "human" && e.Status == storage.EvidencePassed {
+			t.Errorf("foreign decision must not promote evidence: %+v", e)
+		}
 	}
 }

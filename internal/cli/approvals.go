@@ -40,11 +40,14 @@ func newApprovalsListCmd(a *app.App, out io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var projectID string
-			if proj, projErr := project.New(db, core.SystemClock()).Current(a.Cwd); projErr == nil {
-				projectID = proj.ID
+			// Approvals are project-scoped: without an active project the
+			// command fails closed instead of listing every project's
+			// approvals (ListApprovals treats an empty project as "all").
+			proj, err := project.New(db, core.SystemClock()).Current(a.Cwd)
+			if err != nil {
+				return err
 			}
-			approvals, err := db.ListApprovals(projectID)
+			approvals, err := db.ListApprovals(proj.ID)
 			if err != nil {
 				return err
 			}
@@ -90,14 +93,20 @@ func newApprovalsShowCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ap, err := db.GetApproval(strings.TrimSpace(args[0]))
+			proj, err := project.New(db, core.SystemClock()).Current(a.Cwd)
+			if err != nil {
+				return err
+			}
+			// An approval from another project is reported exactly like a
+			// missing one: inspection must not reveal foreign records.
+			ap, err := db.GetApprovalForProject(proj.ID, strings.TrimSpace(args[0]))
 			if err != nil {
 				return err
 			}
 			payload := map[string]any{"approval": ap}
 			var evidenceRows []evidenceView
 			if ap.RunID != "" {
-				run, err := db.GetRun(ap.RunID)
+				run, err := db.GetRunForProject(proj.ID, ap.RunID)
 				if err != nil {
 					return err
 				}
@@ -174,7 +183,13 @@ func newApprovalsDecideCmd(a *app.App, out, errOut io.Writer, approve bool) *cob
 			if err != nil {
 				return err
 			}
-			ap, err := db.GetApproval(strings.TrimSpace(args[0]))
+			proj, err := project.New(db, core.SystemClock()).Current(a.Cwd)
+			if err != nil {
+				return err
+			}
+			// A decision is a project-scoped mutation: a foreign approval
+			// is reported as missing and nothing is written.
+			ap, err := db.GetApprovalForProject(proj.ID, strings.TrimSpace(args[0]))
 			if err != nil {
 				return err
 			}
@@ -190,7 +205,7 @@ func newApprovalsDecideCmd(a *app.App, out, errOut io.Writer, approve bool) *cob
 					Skills: a.Skills,
 					Clock:  core.SystemClock(),
 				})
-				updated, err := engine.OnApprovalDecided(ap.ID, approve, decisionBy, note)
+				updated, err := engine.OnApprovalDecided(proj.ID, ap.ID, approve, decisionBy, note)
 				if err != nil {
 					return err
 				}
@@ -199,7 +214,7 @@ func newApprovalsDecideCmd(a *app.App, out, errOut io.Writer, approve bool) *cob
 				// Policy approval outside any run: the decision is traced
 				// on its own.
 				svc := approval.New(db, a.Cfg().Execution.RequireApprovalFor, core.SystemClock())
-				decided, err := svc.Decide(ap.ID, approve, decisionBy, note)
+				decided, err := svc.Decide(proj.ID, ap.ID, approve, decisionBy, note)
 				if err != nil {
 					return err
 				}

@@ -212,10 +212,10 @@ links `research → second-research`. Namespaces must match
 | Command | What it does |
 |---|---|
 | `obelix workflow list [--json] [--source S]` | List every discovered definition (id, version, source, step count, invalid files with their errors) |
-| `obelix workflow show <ref> [--json] [--raw] [--source S]` | Show a definition's resolved steps, or its raw YAML with `--raw` |
-| `obelix workflow inspect <ref> [--json] [--source S]` | Show origin, validity and the resolved steps |
+| `obelix workflow show <ref> [--json] [--raw] [--source S]` | Show a definition's resolved steps and effective gates, or its raw YAML with `--raw` |
+| `obelix workflow inspect <ref> [--json] [--source S]` | Show origin, validity, the resolved steps and effective gates |
 | `obelix workflow validate <path> [--json]` | Validate a file on disk without running it: schema, compose resolution and upstream producers, exactly as a run would |
-| `obelix workflow compose <ref> [--json] [--source S]` | Resolve a composed workflow into its final executable step list |
+| `obelix workflow compose <ref> [--json] [--source S]` | Resolve a composed workflow into its final executable step list and post-composition gates |
 
 Run a declared workflow with `--workflow`:
 
@@ -276,11 +276,83 @@ Two kinds of gate exist:
   exists. Rejecting fails the run with the revision feedback, like any other
   gate.
 
+A pre-approval covers only **its own** category. A step can claim several
+categories at once — from its id (`deployment-architecture` claims
+`deployment` and `architecture`) or from an explicit `approval.category` — and
+each one keeps its own rule: `deployment` is authorized before the agent runs,
+while the configured `architecture` category still requires a human to review
+the deliverable afterwards. The run therefore passes through two decisions and
+cannot reach `completed` until both are granted. A category that is both a
+pre-execution action and listed in `require_approval_for` (the default
+`deployment`) is authorized exactly once, before execution, and is never asked
+again after the fact.
+
 These action categories are fixed engine policy: they do not depend on
 `require_approval_for` and a definition cannot opt out. The category is still
 declared metadata — a trusted definition could mislabel its own step — which
 is why non-built-in definitions require `--trust-workflow` and should be
 reviewed first.
+
+### Effective gates in inspection
+
+`workflow show`, `workflow inspect` and `workflow compose` display the gates
+the engine will actually enforce, not only the declaration. Presentation and
+enforcement share one read-only policy package (`internal/workflowpolicy`), so
+the two cannot drift into separate rule sets. Each gate is labelled with its
+timing and reason:
+
+- `pre-approval (protected action "deployment")` — authorized before the
+  agent runs;
+- `post-review (declared)` — `approval.required: true`;
+- `post-review (unchecked criterion "...")` — a criterion only a human can
+  verify;
+- `post-review (protected categories "architecture", "scope_changes")` — the
+  categories protected by `execution.require_approval_for` after execution.
+  A step claiming several configured categories still gets **one** review, but
+  every applicable category is listed, so no gate is hidden behind the first
+  one.
+
+A granted pre-approval covers the post gate of its own category and no other: a
+different configured category, a declared approval or an unchecked criterion on
+the same step still opens a separate post-execution review. `compose` evaluates
+the final, possibly namespaced steps, so it reports post-composition gates.
+`workflow show --raw` stays declaration-only. `--json` adds an additive
+`effective_gates` array keyed by step with the same phase/source/category/
+criterion data, plus `pre_categories` and `post_categories` listing every
+applicable category. Inspection never creates an approval, mutates a run or
+starts an agent.
+
+### Project isolation of run and approval commands
+
+Each run and approval belongs to the project that created it. `run show`,
+`run cancel`, `approvals show`, `approvals approve` and `approvals reject`
+resolve the record **inside the active project** before doing anything else.
+An identifier from another project is reported exactly like a missing one
+(`not found: run "..."` / `not found: approval "..."`), revealing neither its
+existence nor its name, path, status or contents, and a failed lookup mutates
+nothing — no status change, no evidence promotion, no event. `run resume`
+already applied the same ownership rule and keeps its existing message. This
+is application-level isolation over one local database, not a multi-tenant
+security boundary: anyone with access to the database file can still read it.
+
+Listing is scoped the same way: `run list` and `approvals list` require an
+active project and fail with `workspace not initialized in this directory (or
+any parent)` when run outside one. There is deliberately no global
+`approvals list` view — a project-less listing would expose every project's
+subject lines, ids and decisions.
+
+### Upgrading from 0.5.0
+
+The mixed-category rule is decided when a step finishes, not when a run starts,
+so an existing run is not grandfathered into the old, looser behavior. A run a
+0.5.0 binary started on such a step (`deployment-architecture`, or a
+`deployment` step with `approval.category: architecture`) asks for the
+post-execution review when resumed under 0.5.1 — the review 0.5.0 skipped.
+That is a tightening only: a run already approved and completed under 0.5.0
+stays completed, and — as long as `execution.require_approval_for` is left
+alone — no run loses a gate it had. Resume it and grant the
+review to finish. Definitions, snapshots, schema v5 and evidence are
+unchanged.
 
 ## Snapshot semantics
 
@@ -294,6 +366,17 @@ snapshot:
 - runs created by v0.3/v0.4 keep their own persisted definitions and behave
   exactly as before — no definition rewrite is needed to keep them working
   (schema v5 only adds indexes over the per-run snapshots).
+
+The snapshot covers the definition only. Approval *policy* is not snapshotted:
+`execution.require_approval_for` is read from the active configuration each
+time a gate is evaluated, and the post-execution gate is decided when the step
+finishes. Changing that setting while a run is unfinished therefore changes
+which reviews the run needs when it resumes — adding a category can require a
+new review, removing one can drop a review the run would otherwise have asked
+for. The fixed pre-execution categories (`deployment`, `publishing`,
+`destructive_operations`) are not affected: they are always authorized before
+the agent runs. This behaviour is pre-existing — v0.5.0 evaluates gates the
+same way — and is not a v0.5.1 regression.
 
 The `run.started` event records the snapshot's id, version and source for
 traceability.
@@ -311,8 +394,9 @@ The guarantees above are structural and worth stating precisely:
 - **Guaranteed for irreversible actions.** A step claiming `deployment`,
   `publishing` or `destructive_operations` is authorized before any task or
   agent process exists. That pre-approval is not a blank cheque: a declared
-  post-execution gate or an unchecked criterion on the same step still
-  requires a human decision on the result.
+  post-execution gate, an unchecked criterion or a *different* configured
+  category claimed by the same step still requires a human decision on the
+  result. Only the pre-authorized category itself is not reviewed twice.
 - **Not guaranteed — category labelling.** The action categories are declared
   metadata. A *trusted* definition could describe a deployment as an ordinary
   step and keep only a post-execution gate. The engine mitigates this by
@@ -329,6 +413,12 @@ The guarantees above are structural and worth stating precisely:
   process with its own access; the mission text cannot command it, but nothing
   here sandboxes the agent itself. Containment of the agent is a separate
   concern from containment of the definition.
+- **Not guaranteed — multi-tenant isolation.** Run and approval commands are
+  scoped to the active project, so identifiers from another project behave like
+  missing ones. This is application-level ownership over one local SQLite
+  database, not encryption or an OS security boundary: a user who can read the
+  database file can read every project. It also cannot attest that a step
+  labelled ordinary truly is ordinary; see *category labelling* above.
 
 ## Resolution cost and determinism
 

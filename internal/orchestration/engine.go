@@ -32,6 +32,7 @@ import (
 	"github.com/obelix-agency/obelix/internal/storage"
 	"github.com/obelix-agency/obelix/internal/workflow"
 	"github.com/obelix-agency/obelix/internal/workflowdef"
+	"github.com/obelix-agency/obelix/internal/workflowpolicy"
 )
 
 // Deps wires the engine to the existing services. The agent and skill
@@ -62,17 +63,6 @@ const (
 	approvalKindStep    = "workflow_step"
 	approvalKindStepPre = "workflow_step_pre"
 )
-
-// preExecutionCategories are action categories whose approval must happen
-// before the agent executes, not after: the agent has shell and network
-// access, so a post-hoc approval cannot undo a deployment or a destructive
-// action. The check is category-based and cannot be disabled by a workflow
-// file.
-var preExecutionCategories = []string{
-	"deployment",
-	"publishing",
-	"destructive_operations",
-}
 
 // DefaultWorkflowRef is the declarative workflow executed by
 // `obelix run start discovery` and by runs without an explicit --workflow.
@@ -304,8 +294,10 @@ func (e *Engine) Resume(proj *storage.Project, runID string, noSkill bool) (*sto
 }
 
 // Cancel stops a run that is not executing and not waiting for a decision.
-func (e *Engine) Cancel(runID, by string) error {
-	run, err := e.deps.Store.GetRun(runID)
+// The run must belong to projectID; a foreign run is reported as missing and
+// is never mutated.
+func (e *Engine) Cancel(projectID, runID, by string) error {
+	run, err := e.deps.Store.GetRunForProject(projectID, runID)
 	if err != nil {
 		return err
 	}
@@ -344,9 +336,11 @@ func (e *Engine) Cancel(runID, by string) error {
 
 // OnApprovalDecided applies a human decision to the workflow-step approval
 // it belongs to, atomically: approval update, evidence promotion, workflow
-// transition, run update and events commit together or not at all.
-func (e *Engine) OnApprovalDecided(approvalID string, approved bool, by, note string) (*storage.WorkflowRun, error) {
-	a, err := e.deps.Store.GetApproval(approvalID)
+// transition, run update and events commit together or not at all. The
+// approval and its run must belong to projectID; foreign records are
+// reported as missing and are never mutated.
+func (e *Engine) OnApprovalDecided(projectID, approvalID string, approved bool, by, note string) (*storage.WorkflowRun, error) {
+	a, err := e.deps.Store.GetApprovalForProject(projectID, approvalID)
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +350,7 @@ func (e *Engine) OnApprovalDecided(approvalID string, approved bool, by, note st
 	if a.RunID == "" {
 		return nil, fmt.Errorf("approval %s is not attached to a run", approvalID)
 	}
-	run, err := e.deps.Store.GetRun(a.RunID)
+	run, err := e.deps.Store.GetRunForProject(projectID, a.RunID)
 	if err != nil {
 		return nil, err
 	}
@@ -378,13 +372,13 @@ func (e *Engine) OnApprovalDecided(approvalID string, approved bool, by, note st
 		return nil, fmt.Errorf("workflow definition %s is unreadable: %w", wf.ID, err)
 	}
 	if a.Kind == approvalKindStepPre {
-		return e.decidePreApproval(run, a, approved, by, note)
+		return e.decidePreApproval(projectID, run, a, approved, by, note)
 	}
 
 	now := core.FormatTime(e.deps.Clock())
 	err = e.deps.Store.Tx(func(tx *storage.Store) error {
 		svc := approval.New(tx, e.deps.Cfg.Execution.RequireApprovalFor, e.deps.Clock)
-		if _, err := svc.Decide(approvalID, approved, by, note); err != nil {
+		if _, err := svc.Decide(projectID, approvalID, approved, by, note); err != nil {
 			return err
 		}
 		if !approved {
@@ -469,11 +463,11 @@ func (e *Engine) OnApprovalDecided(approvalID string, approved bool, by, note st
 // authorizes the action and queues the step: the next `run resume` executes
 // it. Rejection fails the run and records the revision feedback, exactly
 // like a post-execution gate.
-func (e *Engine) decidePreApproval(run *storage.WorkflowRun, a *storage.Approval, approved bool, by, note string) (*storage.WorkflowRun, error) {
+func (e *Engine) decidePreApproval(projectID string, run *storage.WorkflowRun, a *storage.Approval, approved bool, by, note string) (*storage.WorkflowRun, error) {
 	now := core.FormatTime(e.deps.Clock())
 	err := e.deps.Store.Tx(func(tx *storage.Store) error {
 		svc := approval.New(tx, e.deps.Cfg.Execution.RequireApprovalFor, e.deps.Clock)
-		if _, err := svc.Decide(a.ID, approved, by, note); err != nil {
+		if _, err := svc.Decide(projectID, a.ID, approved, by, note); err != nil {
 			return err
 		}
 		if !approved {
@@ -547,7 +541,7 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 	// The approval is attached to this run and step; once granted, a retry
 	// of the same step does not ask again. This gate is engine policy: a
 	// workflow file cannot disable it.
-	if e.stepNeedsPreApproval(step) && !e.preApprovalGranted(run.ProjectID, run.ID, step) {
+	if e.stepGates(step).PreApproval && !e.preApprovalGranted(run.ProjectID, run.ID, step) {
 		return e.requestPreApproval(proj, run, step, prevStatus)
 	}
 	owner := core.NewID("own")
@@ -893,16 +887,10 @@ func (e *Engine) finishAttempt(proj *storage.Project, run *storage.WorkflowRun, 
 	if len(failed) == 0 {
 		run.Status = storage.RunPending
 		run.Error = ""
-		// A protected action category was already authorized before the
-		// agent ran; do not ask for a second, post-hoc approval. That
-		// pre-approval cannot substitute for a declared gate or for a
-		// criterion that only a human can verify after seeing the
-		// deliverable, so those still open a post-execution gate.
-		needsGate := e.stepGateRequired(step)
-		if needsGate && e.preApprovalGranted(run.ProjectID, run.ID, step) && !e.stepRequiresPostApproval(step) {
-			needsGate = false
-		}
-		if needsGate {
+		// The shared policy already accounts for a granted pre-approval:
+		// authorizing a protected action covers its category's post gate,
+		// but never a declared approval or an unchecked criterion.
+		if e.stepGates(step).PostApproval {
 			run.Status = storage.RunAwaitingApproval
 		}
 	}
@@ -1085,103 +1073,15 @@ func (e *Engine) checkPolicy() error {
 	return nil
 }
 
-// stepRequiresPostApproval reports whether the step needs a human decision
-// after its deliverable exists. A pre-execution authorization of a protected
-// action cannot satisfy this gate: it authorizes the action, not the result.
-func (e *Engine) stepRequiresPostApproval(step workflow.Step) bool {
-	if step.RequireApproval {
-		return true
+// stepGates evaluates the effective approval policy of a step with the same
+// shared function the inspection commands use. A nil configuration keeps
+// only the definition-declared and unchecked-criterion gates.
+func (e *Engine) stepGates(step workflow.Step) workflowpolicy.StepGates {
+	var required []string
+	if e.deps.Cfg != nil {
+		required = e.deps.Cfg.Execution.RequireApprovalFor
 	}
-	for _, criterion := range step.ExitCriteria {
-		checked := false
-		for _, check := range step.Checks {
-			if check.Criterion == criterion {
-				checked = true
-				break
-			}
-		}
-		if !checked {
-			return true
-		}
-	}
-	return false
-}
-
-// stepGateRequired reports whether the step must pass a human approval
-// before advancing. A definition may ask for a gate itself, and
-// execution.require_approval_for additionally protects the configured
-// categories: a step whose id or explicit approval category names a
-// protected category is gated even when its declaration sets
-// approval.required: false, so a workflow cannot remove a system-imposed
-// gate. Step ids use hyphens while categories use underscores, so both
-// sides are normalized before comparing.
-func (e *Engine) stepGateRequired(step workflow.Step) bool {
-	// A criterion without a deterministic check is explicitly human-reviewed
-	// (workflow.Check's contract). Never advance it merely because the file
-	// omitted approval.required: the engine imposes this gate itself.
-	if e.stepRequiresPostApproval(step) {
-		return true
-	}
-	if e.deps.Cfg == nil {
-		return false
-	}
-	for _, category := range e.deps.Cfg.Execution.RequireApprovalFor {
-		normalized := approvalCategory(category)
-		for _, claimed := range stepCategories(step) {
-			if claimed == normalized {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// stepNeedsPreApproval reports whether the step claims a protected action
-// category that must be authorized before the agent runs. The list is fixed
-// engine policy, not configuration: a workflow file cannot opt out of it.
-func (e *Engine) stepNeedsPreApproval(step workflow.Step) bool {
-	for _, claimed := range stepCategories(step) {
-		for _, category := range preExecutionCategories {
-			if claimed == category {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// stepCategories returns every protected category a step claims: the
-// category derived from its id and the explicit approval category. Derived
-// matching is segment-based (the whole normalized id, plus every
-// hyphen/underscore-separated segment), so a composed namespace such as
-// `prod-architecture` still claims `architecture`. Both signals are
-// considered together, so an explicit field can add a gate but never remove
-// the system gate derived from the id.
-func stepCategories(step workflow.Step) []string {
-	var cats []string
-	seen := map[string]bool{}
-	add := func(raw string) {
-		normalized := approvalCategory(raw)
-		if normalized == "" {
-			return
-		}
-		candidates := append([]string{normalized}, strings.Split(normalized, "_")...)
-		for _, candidate := range candidates {
-			if core.IsApprovalCategory(candidate) && !seen[candidate] {
-				seen[candidate] = true
-				cats = append(cats, candidate)
-			}
-		}
-	}
-	add(string(step.State))
-	add(step.ApprovalCategory)
-	return cats
-}
-
-// approvalCategory normalizes a step id or a protected category for
-// comparison.
-func approvalCategory(s string) string {
-	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), "-", "_")
+	return workflowpolicy.Evaluate(step, required)
 }
 
 func (e *Engine) workspaceDir() string { return e.deps.Cfg.Workspace.Path }

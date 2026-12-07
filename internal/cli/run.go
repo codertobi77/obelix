@@ -160,7 +160,7 @@ func newRunCancelCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := env.engine.Cancel(strings.TrimSpace(args[0]), currentUserName()); err != nil {
+			if err := env.engine.Cancel(env.proj.ID, strings.TrimSpace(args[0]), currentUserName()); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "run %s cancelled\n", strings.TrimSpace(args[0]))
@@ -215,7 +215,13 @@ func newRunShowCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			run, err := db.GetRun(strings.TrimSpace(args[0]))
+			proj, err := project.New(db, core.SystemClock()).Current(a.Cwd)
+			if err != nil {
+				return err
+			}
+			// A run from another project is reported exactly like a
+			// missing one: inspection must not reveal foreign records.
+			run, err := db.GetRunForProject(proj.ID, strings.TrimSpace(args[0]))
 			if err != nil {
 				return err
 			}

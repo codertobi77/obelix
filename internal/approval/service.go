@@ -149,13 +149,14 @@ func (s *Service) requestStep(kind, projectID, runID, step, subject, reason stri
 	return a, nil
 }
 
-// Decide records the human decision for a pending approval. A decided
-// approval can never be decided again.
-func (s *Service) Decide(id string, approved bool, by, note string) (*storage.Approval, error) {
+// Decide records the human decision for a pending approval. The approval
+// must belong to projectID; a foreign approval is reported as missing and is
+// never mutated. A decided approval can never be decided again.
+func (s *Service) Decide(projectID, id string, approved bool, by, note string) (*storage.Approval, error) {
 	if by == "" {
 		return nil, fmt.Errorf("decision must record who approved or rejected")
 	}
-	a, err := s.store.GetApproval(id)
+	a, err := s.store.GetApprovalForProject(projectID, id)
 	if err != nil {
 		return nil, err
 	}

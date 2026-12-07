@@ -1479,6 +1479,274 @@ spec:
 	}
 }
 
+// TestRunMixedGateRequiresBothApprovals is the F1 end-to-end regression: a
+// step whose id claims a pre-execution action (deployment) and a different
+// configured post category (architecture) must ask for both decisions. The
+// deployment pre-approval must not stand in for the architecture review: the
+// run cannot reach completed before the post-execution decision.
+func TestRunMixedGateRequiresBothApprovals(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: mixed-gate
+  name: Mixed Gate
+  version: 1.0.0
+spec:
+  steps:
+    - id: deployment-architecture
+      name: Deployment Architecture
+      department: engineering
+      deliverable:
+        kind: architecture
+        format: markdown
+      approval:
+        required: false
+      exitCriteria: [report captured]
+      checks:
+        - type: artifact_exists
+          criterion: report captured
+`
+	if err := os.WriteFile(filepath.Join(dir, "mixed-gate.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inspection already reports both gates.
+	code, out, errOut := runCLI(t, "--config", cfg, "workflow", "show", "mixed-gate", "--json")
+	if code != 0 {
+		t.Fatalf("workflow show exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var shown struct {
+		EffectiveGates []struct {
+			Step           string   `json:"step"`
+			PreApproval    bool     `json:"pre_approval"`
+			PostApproval   bool     `json:"post_approval"`
+			PreCategories  []string `json:"pre_categories"`
+			PostCategories []string `json:"post_categories"`
+		} `json:"effective_gates"`
+	}
+	if err := json.Unmarshal([]byte(out), &shown); err != nil {
+		t.Fatalf("invalid show json: %v\n%s", err, out)
+	}
+	if len(shown.EffectiveGates) != 1 {
+		t.Fatalf("effective_gates = %d, want 1", len(shown.EffectiveGates))
+	}
+	if g := shown.EffectiveGates[0]; !g.PreApproval || !g.PostApproval {
+		t.Fatalf("inspection must report both gates: %+v", g)
+	}
+
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "start", "--workflow", "mixed-gate", "--trust-workflow", "--json")
+	if code != 0 {
+		t.Fatalf("run start exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	var run runJSON
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatalf("invalid run json: %v\n%s", err, out)
+	}
+	if run.Status != "awaiting_approval" {
+		t.Fatalf("run = %s, want the pre-execution gate first", run.Status)
+	}
+	if tasks := readTasks(t, cfg, run.ID); len(tasks) != 0 {
+		t.Fatalf("no task may exist before the action approval, got %d", len(tasks))
+	}
+
+	preID := pendingApprovalIDFromCLI(t, cfg)
+	afterPre := decideApproval(t, cfg, preID, true, "tobi", "authorized")
+	if afterPre.Status != "pending" || afterPre.CurrentState != run.CurrentState {
+		t.Fatalf("after pre-approval = %s/%s, want pending/%s", afterPre.Status, afterPre.CurrentState, run.CurrentState)
+	}
+
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("run resume exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var resumed runJSON
+	if err := json.Unmarshal([]byte(out), &resumed); err != nil {
+		t.Fatalf("invalid resume json: %v\n%s", err, out)
+	}
+	if resumed.Status != "awaiting_approval" || resumed.CurrentState != "deployment-architecture" {
+		t.Fatalf("the deployment pre-approval must not satisfy the architecture review, got %s/%s",
+			resumed.Status, resumed.CurrentState)
+	}
+
+	// The second decision is a distinct post-execution review of the
+	// architecture deliverable, not a repeat of the action authorization.
+	postID := pendingApprovalIDFromCLI(t, cfg)
+	code, out, errOut = runCLI(t, "--config", cfg, "approvals", "show", postID, "--json")
+	if code != 0 {
+		t.Fatalf("approvals show exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var post struct {
+		Approval struct {
+			Kind    string `json:"kind"`
+			RunID   string `json:"run_id"`
+			Status  string `json:"status"`
+			Decided string `json:"decided_by"`
+			Step    string `json:"step"`
+		} `json:"approval"`
+	}
+	if err := json.Unmarshal([]byte(out), &post); err != nil {
+		t.Fatalf("invalid approval json: %v\n%s", err, out)
+	}
+	if post.Approval.Kind != "workflow_step" || post.Approval.RunID != run.ID ||
+		post.Approval.Step != "deployment-architecture" ||
+		post.Approval.Status != "pending" || post.Approval.Decided != "" {
+		t.Fatalf("post review = %+v, want a distinct pending workflow_step approval", post.Approval)
+	}
+
+	final := decideApproval(t, cfg, postID, true, "tobi", "architecture reviewed")
+	if final.Status != "completed" || final.CurrentState != "completed" {
+		t.Fatalf("after the architecture review = %s/%s, want completed/completed", final.Status, final.CurrentState)
+	}
+}
+
+// TestRunMixedGateRejectsPostReview keeps the negative path honest: when the
+// post-execution decision is a rejection, the run must not be left completed.
+func TestRunMixedGateRejectsPostReview(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: mixed-reject
+  name: Mixed Reject
+  version: 1.0.0
+spec:
+  steps:
+    - id: publishing-architecture
+      name: Publishing Architecture
+      department: engineering
+      deliverable:
+        kind: architecture
+        format: markdown
+      approval:
+        required: false
+      exitCriteria: [report captured]
+      checks:
+        - type: artifact_exists
+          criterion: report captured
+`
+	if err := os.WriteFile(filepath.Join(dir, "mixed-reject.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI(t, "--config", cfg, "run", "start", "--workflow", "mixed-reject", "--trust-workflow", "--json")
+	if code != 0 {
+		t.Fatalf("run start exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	var run runJSON
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatalf("invalid run json: %v\n%s", err, out)
+	}
+	preID := pendingApprovalIDFromCLI(t, cfg)
+	if after := decideApproval(t, cfg, preID, true, "tobi", "authorized"); after.Status != "pending" {
+		t.Fatalf("after pre-approval status = %s, want pending", after.Status)
+	}
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "resume", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("run resume exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var resumed runJSON
+	if err := json.Unmarshal([]byte(out), &resumed); err != nil {
+		t.Fatalf("invalid resume json: %v\n%s", err, out)
+	}
+	if resumed.Status != "awaiting_approval" {
+		t.Fatalf("resume = %s, want the architecture post review to be requested", resumed.Status)
+	}
+	postID := pendingApprovalIDFromCLI(t, cfg)
+	rejected := decideApproval(t, cfg, postID, false, "tobi", "architecture is wrong")
+	if rejected.Status == "completed" {
+		t.Fatalf("a rejected architecture review must not complete the run: %+v", rejected)
+	}
+}
+
+// TestApprovalsListRequiresActiveProject is the F2 regression: approvals are
+// project-scoped, so the listing fails closed outside a project instead of
+// falling back to every project's rows.
+func TestApprovalsListRequiresActiveProject(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	projectA := t.TempDir()
+	projectB := t.TempDir()
+
+	t.Chdir(projectA)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init A failed: %s", errOut)
+	}
+	t.Chdir(projectB)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init B failed: %s", errOut)
+	}
+
+	t.Chdir(projectA)
+	run := startDiscovery(t, cfg)
+	approvalID := pendingApprovalIDFromCLI(t, cfg)
+
+	// Project A lists exactly its own approval.
+	code, out, errOut := runCLI(t, "--config", cfg, "approvals", "list", "--json")
+	if code != 0 {
+		t.Fatalf("approvals list in A exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var listed struct {
+		Approvals []struct {
+			ID        string `json:"id"`
+			ProjectID string `json:"project_id"`
+			RunID     string `json:"run_id"`
+		} `json:"approvals"`
+	}
+	if err := json.Unmarshal([]byte(out), &listed); err != nil {
+		t.Fatalf("invalid approvals json: %v\n%s", err, out)
+	}
+	if len(listed.Approvals) != 1 || listed.Approvals[0].ID != approvalID || listed.Approvals[0].RunID != run.ID {
+		t.Fatalf("A must list only its own approval: %+v", listed.Approvals)
+	}
+	projectAID := listed.Approvals[0].ProjectID
+
+	// Project B sees none of A's approvals.
+	t.Chdir(projectB)
+	code, out, errOut = runCLI(t, "--config", cfg, "approvals", "list", "--json")
+	if code != 0 {
+		t.Fatalf("approvals list in B exit = %d\nstderr:\n%s", code, errOut)
+	}
+	if strings.Contains(out, approvalID) || strings.Contains(out, projectAID) {
+		t.Errorf("B must not see A's approval:\n%s", out)
+	}
+
+	// Outside any project the command fails closed and prints no rows.
+	outside := t.TempDir()
+	t.Chdir(outside)
+	code, out, errOut = runCLI(t, "--config", cfg, "approvals", "list", "--json")
+	if code != 1 {
+		t.Fatalf("approvals list outside a project exit = %d, want 1\nstdout:\n%s", code, out)
+	}
+	if strings.TrimSpace(out) != "" {
+		t.Errorf("the failing listing must print no approval rows:\n%s", out)
+	}
+	if !strings.Contains(errOut, "workspace not initialized") {
+		t.Errorf("stderr must explain the missing project context:\n%s", errOut)
+	}
+	for _, forbidden := range []string{approvalID, projectAID, run.ID, "subject"} {
+		if strings.Contains(errOut, forbidden) {
+			t.Errorf("the failure must not disclose %q:\n%s", forbidden, errOut)
+		}
+	}
+}
+
 // readTasks returns the task rows of a run, decoded from `run show --json`.
 func readTasks(t *testing.T, cfg, runID string) []map[string]any {
 	t.Helper()
@@ -1493,4 +1761,485 @@ func readTasks(t *testing.T, cfg, runID string) []map[string]any {
 		t.Fatalf("invalid run show json: %v\n%s", err, out)
 	}
 	return payload.Tasks
+}
+
+// TestRunAndApprovalCommandsAreProjectScoped proves inspection and mutation
+// commands resolve the resource inside the active project: an identifier from
+// another project is reported exactly like a missing one, reveals nothing
+// about the foreign record and mutates nothing.
+func TestRunAndApprovalCommandsAreProjectScoped(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	projectA := t.TempDir()
+	projectB := t.TempDir()
+
+	t.Chdir(projectA)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init A failed: %s", errOut)
+	}
+	t.Chdir(projectB)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init B failed: %s", errOut)
+	}
+
+	// A real run and its pending approval belong to project A.
+	t.Chdir(projectA)
+	run := startDiscovery(t, cfg)
+	approvalID := pendingApprovalIDFromCLI(t, cfg)
+
+	// From project B every foreign identifier must look like a plain miss.
+	t.Chdir(projectB)
+	assertNotFound := func(args []string, want string) {
+		t.Helper()
+		code, out, errOut := runCLI(t, append([]string{"--config", cfg}, args...)...)
+		if code != 1 {
+			t.Fatalf("%v exit = %d, want 1\nstdout:\n%s\nstderr:\n%s", args, code, out, errOut)
+		}
+		if strings.TrimSpace(errOut) != want {
+			t.Errorf("%v stderr = %q, want %q", args, strings.TrimSpace(errOut), want)
+		}
+	}
+	assertNotFound([]string{"run", "show", run.ID}, fmt.Sprintf("obelix: not found: run %q", run.ID))
+	assertNotFound([]string{"run", "show", "run_does_not_exist"}, `obelix: not found: run "run_does_not_exist"`)
+	assertNotFound([]string{"run", "cancel", run.ID}, fmt.Sprintf("obelix: not found: run %q", run.ID))
+	assertNotFound([]string{"approvals", "show", approvalID}, fmt.Sprintf("obelix: not found: approval %q", approvalID))
+	assertNotFound([]string{"approvals", "show", "apr_does_not_exist"}, `obelix: not found: approval "apr_does_not_exist"`)
+	assertNotFound([]string{"approvals", "approve", approvalID}, fmt.Sprintf("obelix: not found: approval %q", approvalID))
+	assertNotFound([]string{"approvals", "reject", approvalID, "--note", "no"}, fmt.Sprintf("obelix: not found: approval %q", approvalID))
+
+	// The foreign commands left the run and approval untouched.
+	t.Chdir(projectA)
+	code, out, errOut := runCLI(t, "--config", cfg, "run", "show", run.ID, "--json")
+	if code != 0 {
+		t.Fatalf("run show in owner project exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var shown struct {
+		Run struct {
+			Status       string `json:"status"`
+			CurrentState string `json:"current_state"`
+		} `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(out), &shown); err != nil {
+		t.Fatalf("invalid run show json: %v\n%s", err, out)
+	}
+	if shown.Run.Status != "awaiting_approval" || shown.Run.CurrentState != "discovery" {
+		t.Errorf("foreign commands must not mutate the run: %s/%s", shown.Run.Status, shown.Run.CurrentState)
+	}
+	code, out, errOut = runCLI(t, "--config", cfg, "approvals", "show", approvalID, "--json")
+	if code != 0 {
+		t.Fatalf("approvals show in owner project exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var ap struct {
+		Approval struct {
+			Status    string `json:"status"`
+			DecidedBy string `json:"decided_by"`
+		} `json:"approval"`
+	}
+	if err := json.Unmarshal([]byte(out), &ap); err != nil {
+		t.Fatalf("invalid approval json: %v\n%s", err, out)
+	}
+	if ap.Approval.Status != "pending" || ap.Approval.DecidedBy != "" {
+		t.Errorf("foreign decisions must not mutate the approval: %+v", ap.Approval)
+	}
+}
+
+// effectiveGatesWorkflow exercises all three effective gate kinds in one
+// declaration: a declared post-execution approval, a fixed pre-execution
+// protected action, and an exit criterion only a human can verify.
+const effectiveGatesWorkflow = `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: gated-review
+  name: Gated Review
+  version: 1.0.0
+spec:
+  steps:
+    - id: discovery
+      name: Discovery
+      department: executive
+      deliverable:
+        kind: brief
+        format: markdown
+      approval:
+        required: true
+      exitCriteria: [brief captured]
+      checks:
+        - type: artifact_exists
+          criterion: brief captured
+    - id: deployment
+      name: Deployment
+      department: engineering
+      deliverable:
+        kind: deployment-report
+        format: markdown
+      approval:
+        required: false
+      exitCriteria: [deployment documented]
+      checks:
+        - type: artifact_exists
+          criterion: deployment documented
+    - id: human-signoff
+      name: Human sign-off
+      department: product
+      deliverable:
+        kind: signoff
+        format: markdown
+      approval:
+        required: false
+      exitCriteria:
+        - a human must judge the result
+`
+
+func writeEffectiveGatesWorkflow(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gated-review.yaml"), []byte(effectiveGatesWorkflow), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestWorkflowShowDisplaysEffectiveGates proves show, inspect and compose
+// display the gates the engine actually enforces, with their timing and
+// reason, in both human and JSON output.
+func TestWorkflowShowDisplaysEffectiveGates(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	writeEffectiveGatesWorkflow(t)
+
+	// Human output.
+	code, out, errOut := runCLI(t, "--config", cfg, "workflow", "show", "gated-review")
+	if code != 0 {
+		t.Fatalf("workflow show exit = %d\nstderr:\n%s", code, errOut)
+	}
+	for _, want := range []string{
+		`[gates: post-review (declared)]`,
+		`[gates: pre-approval (protected action "deployment")]`,
+		`[gates: post-review (unchecked criterion "a human must judge the result")]`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("workflow show must display %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `[approval required]`) {
+		t.Errorf("the raw declaration marker must not replace effective gates:\n%s", out)
+	}
+
+	// JSON output.
+	code, out, errOut = runCLI(t, "--config", cfg, "workflow", "show", "gated-review", "--json")
+	if code != 0 {
+		t.Fatalf("workflow show --json exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var shown struct {
+		EffectiveGates []struct {
+			Step          string `json:"step"`
+			PreApproval   bool   `json:"pre_approval"`
+			PostApproval  bool   `json:"post_approval"`
+			Declared      bool   `json:"declared_approval"`
+			EffectiveGate []struct {
+				Phase     string `json:"phase"`
+				Source    string `json:"source"`
+				Category  string `json:"category"`
+				Criterion string `json:"criterion"`
+			} `json:"gates"`
+		} `json:"effective_gates"`
+	}
+	if err := json.Unmarshal([]byte(out), &shown); err != nil {
+		t.Fatalf("invalid show json: %v\n%s", err, out)
+	}
+	if len(shown.EffectiveGates) != 3 {
+		t.Fatalf("effective_gates = %d, want 3", len(shown.EffectiveGates))
+	}
+	if g := shown.EffectiveGates[0]; g.Step != "discovery" || !g.Declared || !g.PostApproval || g.PreApproval {
+		t.Errorf("discovery gates = %+v", g)
+	}
+	if g := shown.EffectiveGates[1]; g.Step != "deployment" || !g.PreApproval || g.PostApproval {
+		t.Errorf("deployment gates = %+v, want pre-approval only", g)
+	} else if len(g.EffectiveGate) != 1 || g.EffectiveGate[0].Phase != "pre_execution" ||
+		g.EffectiveGate[0].Source != "protected_action" || g.EffectiveGate[0].Category != "deployment" {
+		t.Errorf("deployment gate detail = %+v", g.EffectiveGate)
+	}
+	if g := shown.EffectiveGates[2]; g.Step != "human-signoff" || !g.PostApproval {
+		t.Errorf("human sign-off gates = %+v", g)
+	} else if len(g.EffectiveGate) != 1 || g.EffectiveGate[0].Source != "unchecked_criterion" ||
+		g.EffectiveGate[0].Criterion != "a human must judge the result" {
+		t.Errorf("human sign-off gate detail = %+v", g.EffectiveGate)
+	}
+
+	// Inspect uses the same policy.
+	code, out, errOut = runCLI(t, "--config", cfg, "workflow", "inspect", "gated-review")
+	if code != 0 {
+		t.Fatalf("workflow inspect exit = %d\nstderr:\n%s", code, errOut)
+	}
+	for _, want := range []string{
+		`post-review (declared)`,
+		`pre-approval (protected action "deployment")`,
+		`post-review (unchecked criterion "a human must judge the result")`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("workflow inspect must display %q:\n%s", want, out)
+		}
+	}
+	code, out, errOut = runCLI(t, "--config", cfg, "workflow", "inspect", "gated-review", "--json")
+	if code != 0 {
+		t.Fatalf("workflow inspect --json exit = %d\nstderr:\n%s", code, errOut)
+	}
+	if !strings.Contains(out, `"effective_gates"`) || !strings.Contains(out, `"pre_execution"`) {
+		t.Errorf("inspect JSON must expose effective gates:\n%s", out)
+	}
+
+	// --raw stays declaration-only: no effective gates are added.
+	code, out, errOut = runCLI(t, "--config", cfg, "workflow", "show", "gated-review", "--raw", "--json")
+	if code != 0 {
+		t.Fatalf("workflow show --raw exit = %d\nstderr:\n%s", code, errOut)
+	}
+	if strings.Contains(out, "effective_gates") || strings.Contains(out, "post-review") {
+		t.Errorf("show --raw must remain the declaration only:\n%s", out)
+	}
+
+	// Inspection is read-only: no approval and no run appears.
+	code, out, errOut = runCLI(t, "--config", cfg, "approvals", "list", "--json")
+	if code != 0 {
+		t.Fatalf("approvals list exit = %d\n%s", code, errOut)
+	}
+	if !strings.Contains(out, `"approvals": null`) && !strings.Contains(out, `"approvals": []`) {
+		t.Errorf("inspection must not create approvals:\n%s", out)
+	}
+	code, out, errOut = runCLI(t, "--config", cfg, "run", "list", "--json")
+	if code != 0 {
+		t.Fatalf("run list exit = %d\n%s", code, errOut)
+	}
+	if !strings.Contains(out, `"runs": null`) && !strings.Contains(out, `"runs": []`) {
+		t.Errorf("inspection must not create runs:\n%s", out)
+	}
+}
+
+// TestWorkflowComposeReportsAllNamespacedCategories is the F6 composition
+// case: namespacing rewrites the step id, and the policy is evaluated on the
+// final step, so both the namespaced id-derived category and the explicit one
+// are reported in one review.
+func TestWorkflowComposeReportsAllNamespacedCategories(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"multi-producer.yaml": `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: multi-producer
+  name: Multi Producer
+  version: 1.0.0
+spec:
+  steps:
+    - id: architecture
+      name: Architecture
+      department: engineering
+      deliverable:
+        kind: architecture
+        format: markdown
+      approval:
+        required: false
+        category: scope_changes
+      exitCriteria: [architecture captured]
+      checks:
+        - type: artifact_exists
+          criterion: architecture captured
+`,
+		"multi-composed.yaml": `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: multi-composed
+  name: Multi Composed
+  version: 1.0.0
+spec:
+  compose:
+    - workflow: multi-producer
+      namespace: design
+`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, out, errOut := runCLI(t, "--config", cfg, "workflow", "compose", "multi-composed")
+	if code != 0 {
+		t.Fatalf("compose exit = %d\nstderr:\n%s", code, errOut)
+	}
+	if !strings.Contains(out, `design-architecture`) ||
+		!strings.Contains(out, `protected categories "architecture", "scope_changes"`) {
+		t.Errorf("compose must report every post-composition category of the namespaced step:\n%s", out)
+	}
+
+	code, out, errOut = runCLI(t, "--config", cfg, "workflow", "compose", "multi-composed", "--json")
+	if code != 0 {
+		t.Fatalf("compose --json exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var payload struct {
+		EffectiveGates []struct {
+			Step           string   `json:"step"`
+			PostCategories []string `json:"post_categories"`
+			Gates          []struct {
+				Phase      string   `json:"phase"`
+				Source     string   `json:"source"`
+				Categories []string `json:"categories"`
+			} `json:"gates"`
+		} `json:"effective_gates"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("invalid compose json: %v\n%s", err, out)
+	}
+	if len(payload.EffectiveGates) != 1 {
+		t.Fatalf("effective_gates = %d, want 1", len(payload.EffectiveGates))
+	}
+	g := payload.EffectiveGates[0]
+	if g.Step != "design-architecture" {
+		t.Errorf("step = %q, want the namespaced id", g.Step)
+	}
+	if len(g.PostCategories) != 2 || g.PostCategories[0] != "architecture" || g.PostCategories[1] != "scope_changes" {
+		t.Errorf("post_categories = %v, want [architecture scope_changes]", g.PostCategories)
+	}
+	if len(g.Gates) != 1 || g.Gates[0].Phase != "post_execution" || g.Gates[0].Source != "protected_category" {
+		t.Fatalf("gates = %+v, want one post-execution review covering both categories", g.Gates)
+	}
+	if len(g.Gates[0].Categories) != 2 {
+		t.Errorf("gate categories = %v, want both", g.Gates[0].Categories)
+	}
+}
+
+// TestWorkflowComposeDisplaysPostCompositionGates proves compose displays the
+// gates of the final namespaced steps, not the declarations of the blocks:
+// release-deployment is a protected action and release-architecture is a
+// configured protected category.
+func TestWorkflowComposeDisplaysPostCompositionGates(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, fakeAgentScript)
+	if code, _, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init failed: %s", errOut)
+	}
+	dir := filepath.Join(".obelix", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	producer := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: compose-producer
+  name: Producer
+  version: 1.0.0
+spec:
+  steps:
+    - id: architecture
+      name: Architecture
+      department: engineering
+      deliverable:
+        kind: architecture
+        format: markdown
+      approval:
+        required: false
+      exitCriteria: [architecture captured]
+      checks:
+        - type: artifact_exists
+          criterion: architecture captured
+`
+	consumer := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: compose-consumer
+  name: Consumer
+  version: 1.0.0
+spec:
+  steps:
+    - id: deployment
+      name: Deployment
+      department: engineering
+      upstream: [architecture]
+      deliverable:
+        kind: deployment-report
+        format: markdown
+      approval:
+        required: false
+      exitCriteria: [deployment documented]
+      checks:
+        - type: artifact_exists
+          criterion: deployment documented
+`
+	composed := `apiVersion: fbelix.dev/v1
+kind: Workflow
+metadata:
+  id: compose-release
+  name: Compose Release
+  version: 1.0.0
+spec:
+  compose:
+    - workflow: compose-producer
+      namespace: design
+    - workflow: compose-consumer
+      namespace: release
+`
+	for name, body := range map[string]string{
+		"producer.yaml": producer, "consumer.yaml": consumer, "composed.yaml": composed,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, out, errOut := runCLI(t, "--config", cfg, "workflow", "compose", "compose-release")
+	if code != 0 {
+		t.Fatalf("compose exit = %d\nstderr:\n%s", code, errOut)
+	}
+	if !strings.Contains(out, `design-architecture`) ||
+		!strings.Contains(out, `[gates: post-review (protected category "architecture")]`) {
+		t.Errorf("compose must show the post-composition architecture gate:\n%s", out)
+	}
+	if !strings.Contains(out, `release-deployment`) ||
+		!strings.Contains(out, `[gates: pre-approval (protected action "deployment")]`) {
+		t.Errorf("compose must show the namespaced deployment gate:\n%s", out)
+	}
+
+	code, out, errOut = runCLI(t, "--config", cfg, "workflow", "compose", "compose-release", "--json")
+	if code != 0 {
+		t.Fatalf("compose --json exit = %d\nstderr:\n%s", code, errOut)
+	}
+	var payload struct {
+		EffectiveGates []struct {
+			Step  string `json:"step"`
+			Gates []struct {
+				Phase    string `json:"phase"`
+				Source   string `json:"source"`
+				Category string `json:"category"`
+			} `json:"gates"`
+		} `json:"effective_gates"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("invalid compose json: %v\n%s", err, out)
+	}
+	if len(payload.EffectiveGates) != 2 {
+		t.Fatalf("effective_gates = %d, want 2", len(payload.EffectiveGates))
+	}
+	first := payload.EffectiveGates[0]
+	if first.Step != "design-architecture" || len(first.Gates) != 1 ||
+		first.Gates[0].Phase != "post_execution" || first.Gates[0].Source != "protected_category" {
+		t.Errorf("architecture gates = %+v", first)
+	}
+	second := payload.EffectiveGates[1]
+	if second.Step != "release-deployment" || len(second.Gates) != 1 ||
+		second.Gates[0].Phase != "pre_execution" || second.Gates[0].Source != "protected_action" {
+		t.Errorf("deployment gates = %+v", second)
+	}
 }

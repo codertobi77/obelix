@@ -24,7 +24,8 @@ This document describes the architecture actually implemented in v0.5.
 | `internal/agent` | `Agent` interface, hardened `Generic` adapter, env allowlist | — |
 | `internal/workflow` | explicit state machine over the product lifecycle | — |
 | `internal/workflowdef` | declarative YAML workflow loader, validator, registry, composer and compiler | `workflow`, `department` |
-| `internal/orchestration` | run engine: mission context, agent delegation, evidence gates, approvals, recovery | `workflow`, `workflowdef`, `agent`, `evidence`, `approval`, `gstack`, `storage` |
+| `internal/workflowpolicy` | shared read-only evaluation of the effective approval gates of a step | `workflow`, `core` |
+| `internal/orchestration` | run engine: mission context, agent delegation, evidence gates, approvals, recovery | `workflow`, `workflowdef`, `workflowpolicy`, `agent`, `evidence`, `approval`, `gstack`, `storage` |
 | `internal/evidence` | deterministic exit-criteria evaluation against run artifacts | `storage`, `workflow` |
 | `internal/department` | the six departments (data + registry) | — |
 | `internal/approval` | approval request/decision service with event trace | `storage`, `core` |
@@ -155,6 +156,33 @@ definition is serialised into the run's `workflows` snapshot; `run resume`
 and approvals always read that snapshot, so editing a file never rewrites a
 run in flight and v0.3/v0.4 runs keep working without a definition
 migration. See `docs/workflows.md` and ADR-0009.
+
+### Approval policy and effective gates
+
+The gate rules live in one read-only package, `internal/workflowpolicy`,
+consumed both by the engine (which enforces them) and by
+`workflow show|inspect|compose` (which display them). A step's *effective
+gates* are derived from its declaration and the configured categories, never
+from CLI output filtering:
+
+- a declared `approval.required: true` opens a post-execution review;
+- an exit criterion with no deterministic check opens a post-execution review
+  (human verification is its mechanism);
+- a step id or explicit `approval.category` naming `deployment`, `publishing`
+  or `destructive_operations` opens a fixed pre-execution authorization;
+  that authorization covers the category's own post gate only — never a
+  different configured category, a declared gate or an unchecked criterion;
+- a category listed in `execution.require_approval_for` that is not a fixed
+  pre-execution action opens a post-execution review. A step claiming several
+  such categories gets one review, reported with every applicable category.
+
+Inspection is read-only: it evaluates the same function on the resolved
+steps, so a composed workflow displays the gates of its post-composition
+(possibly namespaced) steps. The human output labels each gate with its
+timing (`pre-approval`, `post-review`) and reason — a gate covering several
+categories names them all — and the JSON payload adds an `effective_gates`
+array keyed by step with `pre_categories`/`post_categories` alongside the gate
+list; `workflow show --raw` remains the declaration only.
 
 ## Orchestration engine
 
