@@ -211,6 +211,72 @@ var migrations = []migration{
 			`CREATE INDEX idx_attempts_agent ON execution_attempts(agent_id)`,
 		},
 	},
+	{
+		// Version 7 introduces development workspaces and change tracking:
+		// the isolated working tree snapshot, the captured change set and
+		// its per-file rows. Patches are stored as bounded text; content
+		// itself never leaves the workspace except on an explicit export.
+		Version: 7,
+		Stmts: []string{
+			`CREATE TABLE workspace_snapshots (
+				id             TEXT PRIMARY KEY,
+				project_id     TEXT NOT NULL,
+				run_id         TEXT NOT NULL DEFAULT '',
+				task_id        TEXT NOT NULL DEFAULT '',
+				attempt_id     TEXT NOT NULL DEFAULT '',
+				step           TEXT NOT NULL DEFAULT '',
+				mode           TEXT NOT NULL,
+				path           TEXT NOT NULL DEFAULT '',
+				base_ref       TEXT NOT NULL DEFAULT '',
+				branch         TEXT NOT NULL DEFAULT '',
+				status         TEXT NOT NULL DEFAULT '',
+				files          INTEGER NOT NULL DEFAULT 0,
+				bytes          INTEGER NOT NULL DEFAULT 0,
+				inventory_hash TEXT NOT NULL DEFAULT '',
+				created_at     TEXT NOT NULL
+			)`,
+			`CREATE INDEX idx_workspaces_run ON workspace_snapshots(run_id)`,
+			`CREATE INDEX idx_workspaces_project ON workspace_snapshots(project_id)`,
+			`CREATE TABLE change_sets (
+				id             TEXT PRIMARY KEY,
+				project_id     TEXT NOT NULL,
+				run_id         TEXT NOT NULL DEFAULT '',
+				task_id        TEXT NOT NULL DEFAULT '',
+				attempt_id     TEXT NOT NULL DEFAULT '',
+				step           TEXT NOT NULL DEFAULT '',
+				workspace_id   TEXT NOT NULL DEFAULT '',
+				agent_id       TEXT NOT NULL DEFAULT '',
+				status         TEXT NOT NULL,
+				files_added    INTEGER NOT NULL DEFAULT 0,
+				files_modified INTEGER NOT NULL DEFAULT 0,
+				files_deleted  INTEGER NOT NULL DEFAULT 0,
+				files_renamed  INTEGER NOT NULL DEFAULT 0,
+				patch_sha256   TEXT NOT NULL DEFAULT '',
+				patch          TEXT NOT NULL DEFAULT '',
+				findings       TEXT NOT NULL DEFAULT '[]',
+				created_at     TEXT NOT NULL
+			)`,
+			`CREATE INDEX idx_changesets_run ON change_sets(run_id)`,
+			`CREATE INDEX idx_changesets_task ON change_sets(task_id)`,
+			`CREATE INDEX idx_changesets_workspace ON change_sets(workspace_id)`,
+			`CREATE TABLE changed_files (
+				id              TEXT PRIMARY KEY,
+				change_set_id   TEXT NOT NULL,
+				path            TEXT NOT NULL,
+				previous_path   TEXT NOT NULL DEFAULT '',
+				status          TEXT NOT NULL,
+				binary          INTEGER NOT NULL DEFAULT 0,
+				mode            TEXT NOT NULL DEFAULT '',
+				size            INTEGER NOT NULL DEFAULT 0,
+				sha256          TEXT NOT NULL DEFAULT '',
+				previous_sha256 TEXT NOT NULL DEFAULT '',
+				patch           TEXT NOT NULL DEFAULT '',
+				note            TEXT NOT NULL DEFAULT '',
+				created_at      TEXT NOT NULL
+			)`,
+			`CREATE INDEX idx_changedfiles_set ON changed_files(change_set_id)`,
+		},
+	},
 }
 
 // Migrate applies all pending migrations in order, each inside a

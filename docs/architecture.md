@@ -224,6 +224,44 @@ provider-agnostic runtime. See ADR-0010 for the decision and the trade-offs.
   table, task attempt reference); existing runs, configs and the Generic
   adapter keep working.
 
+## Development workspaces and change sets (v0.6.1)
+
+The Development step no longer edits the user's repository in place. Before
+the engineering agent starts, the engine prepares an isolated working tree
+under `~/.obelix/worktrees/<project>/<run>/attempt-N`. See ADR-0011.
+
+- **Git projects**: a clean repository is checked out in a detached
+  `git worktree` pinned to HEAD. A dirty repository is refused with an
+  explicit diagnostic; existing changes are never moved, overwritten or
+  committed. The source repository keeps its committed content and stays
+  clean after the attempt.
+- **Non-Git projects**: the tree is copied with bounds (20k files, 512 MiB)
+  and any symlink or special file is refused, so a copy can never traverse a
+  path that escapes the project.
+- **Baseline snapshot**: before the agent runs, the engine records a
+  deterministic inventory (path, sha256, size, mode) with an aggregate hash
+  in `workspace_snapshots`. Symlinks are recorded by target and never
+  followed.
+- **Change set**: after a successful attempt the engine compares baseline and
+  final inventories, detects renames by content identity, and persists
+  `change_sets` plus one `changed_files` row per created, modified, deleted
+  or renamed file. Text files carry a bounded unified patch; binary and
+  oversized files are recorded by hash only. The total patch is capped at
+  4 MiB.
+- **Verification**: the change set is immediately re-verified against the
+  workspace (a file modified after capture fails the step). Sensitive paths
+  (`.env`, private keys, `.github/workflows`) and symlinks are warnings for
+  the human reviewer, not silent rejections.
+- **Importance**: a worktree is a working isolation, not a security sandbox.
+  The agent keeps the operating-system permissions of its process.
+- **Commands**: `obelix changes list|show|verify|export` inspects the change
+  sets of the active project. Export is explicit and writes
+  `patch.diff`, `manifest.json` and the changed files under `--dir`; ΦBelix
+  never merges, commits or pushes a change set.
+- **Backward compatibility**: schema v7 is additive. Steps other than
+  Development, runs without a workspace manager and the legacy single-agent
+  path keep working unchanged.
+
 ## Orchestration engine
 
 `internal/orchestration` turns a terminal command into a persisted execution:

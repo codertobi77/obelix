@@ -4,6 +4,58 @@ All notable changes to ΦBelix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 semantic versioning.
 
+## 0.6.1 — Development Workspace & Change Tracking
+
+The Development step stops editing the user's repository in place. Every
+attempt runs in an isolated working tree and produces a reviewable change
+set. This is a working isolation, not a security sandbox.
+
+### Added
+
+- **`internal/workspace`**: prepares a detached `git worktree` for a clean
+  Git project, or a bounded copy for a non-Git project, under
+  `~/.obelix/worktrees/<project>/<run>/attempt-N`. A dirty repository is
+  refused with an actionable diagnostic and existing uncommitted work is
+  never moved, overwritten or committed. Copies refuse symlinks and special
+  files, and both file count and total size are bounded.
+- **Baseline snapshots**: a deterministic inventory (sha256, size, mode per
+  file, aggregate hash) is recorded in `workspace_snapshots` before the
+  agent runs. Symlinks are recorded by target and never followed.
+- **Change sets**: created/modified/deleted/renamed files are detected,
+  renames by content identity, and persisted as `change_sets` with one
+  `changed_files` row each. Text changes carry a bounded unified patch;
+  binary and oversized files are tracked by hash. The stored patch is capped
+  at 4 MiB.
+- **Policy findings**: sensitive paths (`.env`, private keys, CI workflows),
+  symlinks, large change sets, many deletions and large patches are recorded
+  as warnings for the human reviewer.
+- **Change set verification**: captured files are re-checked against the
+  workspace immediately; a file modified after capture fails the step.
+- **`obelix changes list|show|verify|export`**: project-scoped inspection of
+  change sets. Export is explicit (`--dir`) and writes `patch.diff`,
+  `manifest.json` and the changed files; ΦBelix never merges, commits or
+  pushes the result.
+- **Schema v7**: additive `workspace_snapshots`, `change_sets` and
+  `changed_files` tables with run/project/workspace indexes.
+
+### Changed
+
+- The engine prepares the workspace only for the Development step, runs the
+  routed engineering agent with the workspace as its `WorkingDir`, and
+  rejects the step if a change set cannot be captured or verified. The
+  agent's own report is never used as proof of work.
+- The mission context tells the agent it works in an isolated workspace and
+  that the project root is read-only to it.
+- Version bumped to `0.6.1`.
+
+### Security
+
+- A Git worktree is never presented as a security sandbox.
+- Capturing a symlink reads its target path only; it never follows or copies
+  the target.
+- Change set export refuses absolute paths and any path escaping the
+  destination directory.
+
 ## 0.6.0 — Agent Runtime Core
 
 The first v0.6 milestone turns the single-agent adapter into a

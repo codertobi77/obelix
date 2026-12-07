@@ -105,7 +105,7 @@ type UI struct {
 // configs/default.yaml, which is the file written by `obelix init`.
 func Default() *Config {
 	return &Config{
-		App:       App{Name: "ΦBelix", Version: "0.6.0"},
+		App:       App{Name: "ΦBelix", Version: "0.6.1"},
 		Workspace: Workspace{Path: "~/.obelix"},
 		Agent:     Agent{Provider: "generic", Timeout: 1800},
 		Gstack:    Gstack{Enabled: true, AutoDiscover: true},

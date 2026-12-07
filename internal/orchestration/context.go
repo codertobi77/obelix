@@ -68,6 +68,7 @@ type ContextInput struct {
 	Upstream      []UpstreamDoc // reference deliverables from earlier steps
 	UpstreamNotes []string      // bounded-omission notices, deterministically ordered
 	Progress      []string      // bounded, oldest-informative-first lines
+	Workspace     string        // isolated working tree for the Development step
 }
 
 // BuildContext renders the structured mission handed to the external
@@ -80,6 +81,11 @@ func BuildContext(in ContextInput) string {
 	fmt.Fprintf(&b, "- Workflow run: %s\n", in.RunID)
 	fmt.Fprintf(&b, "- Step: %d of %d (%s)\n", in.StepIndex+1, in.StepCount, in.Step.State)
 	fmt.Fprintf(&b, "- Department: %s — %s\n", in.Department.Name, in.Department.Summary)
+	if in.Workspace != "" {
+		fmt.Fprintf(&b, "- Isolated workspace: %s\n", in.Workspace)
+		b.WriteString("  Work only inside this workspace. The project root is read-only to you;\n")
+		b.WriteString("  every change is captured as a change set for human review.\n")
+	}
 	if in.Skill != nil {
 		fmt.Fprintf(&b, "- Skill: %s", in.Skill.Name)
 		if in.Skill.Version != "" {

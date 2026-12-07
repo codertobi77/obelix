@@ -22,11 +22,12 @@ import (
 	"github.com/obelix-agency/obelix/internal/gstack"
 	"github.com/obelix-agency/obelix/internal/skill"
 	"github.com/obelix-agency/obelix/internal/storage"
+	"github.com/obelix-agency/obelix/internal/workspace"
 )
 
 // Build metadata, overridable at link time with -ldflags.
 var (
-	Version   = "0.6.0"
+	Version   = "0.6.1"
 	Commit    = "none"
 	BuildDate = "unknown"
 )
@@ -49,6 +50,8 @@ type App struct {
 	agents       *agent.Registry
 	agentsErr    error
 	agentsLoaded bool
+
+	workspaces *workspace.Manager
 }
 
 // New creates the composition root without loading any configuration.
@@ -148,6 +151,18 @@ func (a *App) ActiveAgent() (agent.Agent, bool) {
 		return nil, false
 	}
 	return ag, true
+}
+
+// Workspaces returns the manager for isolated development workspaces.
+// Worktrees and copies live under the global workspace, outside the user's
+// project, so a change set never captures them.
+func (a *App) Workspaces() *workspace.Manager {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.workspaces == nil {
+		a.workspaces = workspace.New(filepath.Join(a.Home, "worktrees"), core.SystemClock())
+	}
+	return a.workspaces
 }
 
 // InitItem describes one workspace element touched by initialization.

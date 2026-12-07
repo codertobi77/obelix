@@ -156,6 +156,80 @@ type ExecutionAttempt struct {
 	CreatedAt  string `json:"created_at"`
 }
 
+// Change-set file statuses.
+const (
+	ChangeCreated  = "created"
+	ChangeModified = "modified"
+	ChangeDeleted  = "deleted"
+	ChangeRenamed  = "renamed"
+)
+
+// Change-set statuses.
+const (
+	ChangeSetCaptured = "captured"
+	ChangeSetVerified = "verified"
+	ChangeSetFailed   = "failed"
+)
+
+// WorkspaceSnapshot is the persisted baseline of one isolated attempt.
+type WorkspaceSnapshot struct {
+	ID            string `json:"id"`
+	ProjectID     string `json:"project_id"`
+	RunID         string `json:"run_id"`
+	TaskID        string `json:"task_id"`
+	AttemptID     string `json:"attempt_id"`
+	Step          string `json:"step"`
+	Mode          string `json:"mode"`
+	Path          string `json:"path"`
+	BaseRef       string `json:"base_ref"`
+	Branch        string `json:"branch"`
+	Status        string `json:"status"`
+	Files         int    `json:"files"`
+	Bytes         int64  `json:"bytes"`
+	InventoryHash string `json:"inventory_hash"`
+	CreatedAt     string `json:"created_at"`
+}
+
+// ChangeSet is the persisted description of what one attempt changed. The
+// patch is bounded text; file content never leaves the workspace except on
+// an explicit export.
+type ChangeSet struct {
+	ID            string `json:"id"`
+	ProjectID     string `json:"project_id"`
+	RunID         string `json:"run_id"`
+	TaskID        string `json:"task_id"`
+	AttemptID     string `json:"attempt_id"`
+	Step          string `json:"step"`
+	WorkspaceID   string `json:"workspace_id"`
+	AgentID       string `json:"agent_id"`
+	Status        string `json:"status"`
+	FilesAdded    int    `json:"files_added"`
+	FilesModified int    `json:"files_modified"`
+	FilesDeleted  int    `json:"files_deleted"`
+	FilesRenamed  int    `json:"files_renamed"`
+	PatchSHA256   string `json:"patch_sha256"`
+	Patch         string `json:"patch"`
+	Findings      string `json:"findings"`
+	CreatedAt     string `json:"created_at"`
+}
+
+// ChangedFile is one row of a change set.
+type ChangedFile struct {
+	ID             string `json:"id"`
+	ChangeSetID    string `json:"change_set_id"`
+	Path           string `json:"path"`
+	PreviousPath   string `json:"previous_path"`
+	Status         string `json:"status"`
+	Binary         bool   `json:"binary"`
+	Mode           string `json:"mode"`
+	Size           int64  `json:"size"`
+	SHA256         string `json:"sha256"`
+	PreviousSHA256 string `json:"previous_sha256"`
+	Patch          string `json:"patch"`
+	Note           string `json:"note"`
+	CreatedAt      string `json:"created_at"`
+}
+
 // Approval is a recorded human decision. Sensitive categories always go
 // through the pending state; the decision trail is append-only in spirit:
 // once decided, an approval cannot be re-decided.

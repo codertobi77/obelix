@@ -65,6 +65,7 @@ func buildOrchestration(ctx context.Context, a *app.App) (*orchestrationEnv, err
 		// Captured agent output stays outside the project, in the global
 		// workspace, so a worktree snapshot never swallows it.
 		AttemptsDir: filepath.Join(a.Home, "attempts"),
+		Workspaces:  a.Workspaces(),
 	})
 	if ctx != nil {
 		engine.SetContext(ctx)

@@ -34,6 +34,7 @@ import (
 	"github.com/obelix-agency/obelix/internal/workflow"
 	"github.com/obelix-agency/obelix/internal/workflowdef"
 	"github.com/obelix-agency/obelix/internal/workflowpolicy"
+	"github.com/obelix-agency/obelix/internal/workspace"
 )
 
 // Deps wires the engine to the existing services. The agent and skill
@@ -55,6 +56,9 @@ type Deps struct {
 	// AttemptsDir is where captured agent output is written. Empty disables
 	// output files; the attempt metadata row is always recorded.
 	AttemptsDir string
+	// Workspaces isolates the Development step in a Git worktree or a
+	// bounded copy. When nil the agent keeps working in the project root.
+	Workspaces *workspace.Manager
 }
 
 // Engine coordinates the Discovery→Specification vertical slice and the
@@ -674,6 +678,24 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		return e.failAttemptReason(proj, run, task, err.Error(), nil)
 	}
 
+	// The Development step runs in an isolated working tree: a clean Git
+	// project in a detached worktree, a non-Git project in a bounded copy.
+	// The user's repository is never modified by the agent and the
+	// baseline is recorded before a single file is touched. A worktree is
+	// a working isolation, not a security sandbox.
+	workingDir := proj.RootPath
+	var ws *workspace.Workspace
+	if e.deps.Workspaces != nil && step.State == workflow.StateDevelopment {
+		ws, err = e.deps.Workspaces.Prepare(e.executionContext(), proj, run.ID, attemptNumber)
+		if err != nil {
+			return e.failAttemptReason(proj, run, task, "development workspace: "+err.Error(), nil)
+		}
+		if err := e.saveWorkspace(ws, proj, run, task, step, attemptID); err != nil {
+			return e.failAttemptReason(proj, run, task, "recording workspace: "+err.Error(), nil)
+		}
+		workingDir = ws.Path
+	}
+
 	mission := BuildContext(ContextInput{
 		Project:       proj,
 		RunID:         run.ID,
@@ -688,19 +710,31 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		Upstream:      upstream,
 		UpstreamNotes: upstreamNotes,
 		Progress:      e.progressLines(proj, run.ID),
+		Workspace:     workspaceNote(ws),
 	})
 
 	res, execErr := e.runAgent(agentRunInput{
-		project: proj,
-		run:     run,
-		task:    task,
-		step:    step,
-		attempt: attemptNumber,
-		agentID: taskAgentID,
-		mission: mission,
+		project:    proj,
+		run:        run,
+		task:       task,
+		step:       step,
+		attempt:    attemptNumber,
+		agentID:    taskAgentID,
+		mission:    mission,
+		workingDir: workingDir,
+		workspace:  ws,
 	})
 	if execErr != nil || res == nil || res.ExitCode != 0 {
 		return e.failAttempt(proj, run, task, res, execErr)
+	}
+
+	// Capture what the attempt actually changed before the step is allowed
+	// to advance. The change set is the authoritative record: the agent's
+	// own report is untrusted data and is never used as proof of work.
+	if ws != nil {
+		if err := e.captureChangeSet(proj, run, task, step, attemptNumber, taskAgentID, ws); err != nil {
+			return e.failAttempt(proj, run, task, res, err)
+		}
 	}
 
 	// The agent's output is untrusted data: it is stored verbatim as the
@@ -716,13 +750,24 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 
 // agentRunInput describes one step execution to place on an agent.
 type agentRunInput struct {
-	project *storage.Project
-	run     *storage.WorkflowRun
-	task    storage.Task
-	step    workflow.Step
-	attempt int
-	agentID string
-	mission string
+	project    *storage.Project
+	run        *storage.WorkflowRun
+	task       storage.Task
+	step       workflow.Step
+	attempt    int
+	agentID    string
+	mission    string
+	workingDir string
+	workspace  *workspace.Workspace
+}
+
+// dir is the directory the agent process runs in. A legacy or
+// non-development step uses the project root.
+func (in agentRunInput) dir() string {
+	if in.workingDir != "" {
+		return in.workingDir
+	}
+	return in.project.RootPath
 }
 
 // routeForStep returns the frozen route of a step. A run started before
@@ -782,7 +827,7 @@ func (e *Engine) runAgent(in agentRunInput) (*agent.Result, error) {
 		}
 		res, err := ag.Execute(ctx, agent.Request{
 			Instruction: in.mission,
-			WorkingDir:  in.project.RootPath,
+			WorkingDir:  in.dir(),
 		})
 		if res != nil {
 			if saveErr := e.saveLegacyAttempt(in, res); saveErr != nil && err == nil {
@@ -806,7 +851,7 @@ func (e *Engine) runAgent(in agentRunInput) (*agent.Result, error) {
 		AgentID:     in.agentID,
 		Attempt:     in.attempt,
 		Instruction: in.mission,
-		WorkingDir:  in.project.RootPath,
+		WorkingDir:  in.dir(),
 	})
 	if res == nil {
 		if execErr == nil {
