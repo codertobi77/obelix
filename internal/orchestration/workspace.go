@@ -44,20 +44,29 @@ func (e *Engine) saveWorkspace(ws *workspace.Workspace, proj *storage.Project, r
 	})
 }
 
+// capturedChange is the durable result of one captured attempt: the
+// persisted identity, the in-memory change set and its file rows (used by
+// the verifier while the workspace still exists).
+type capturedChange struct {
+	ID    string
+	Set   *workspace.ChangeSet
+	Files []storage.ChangedFile
+}
+
 // captureChangeSet records what the attempt changed, verifies it against
 // the workspace and attaches a human-readable summary artifact. The patch
 // and per-file rows are bounded; the full content stays in the workspace.
-func (e *Engine) captureChangeSet(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, step workflow.Step, attempt int, agentID string, ws *workspace.Workspace) error {
+func (e *Engine) captureChangeSet(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, step workflow.Step, attempt int, agentID string, ws *workspace.Workspace) (*capturedChange, error) {
 	cs, err := e.deps.Workspaces.Capture(ws)
 	if err != nil {
-		return fmt.Errorf("capture change set: %w", err)
+		return nil, fmt.Errorf("capture change set: %w", err)
 	}
 	now := core.FormatTime(e.deps.Clock())
 	changeSetID := core.NewID("chs")
 	added, modified, deleted, renamed := cs.Counts()
 	findings, err := json.Marshal(cs.Findings)
 	if err != nil {
-		return fmt.Errorf("encode findings: %w", err)
+		return nil, fmt.Errorf("encode findings: %w", err)
 	}
 	record := storage.ChangeSet{
 		ID:            changeSetID,
@@ -97,22 +106,22 @@ func (e *Engine) captureChangeSet(proj *storage.Project, run *storage.WorkflowRu
 		})
 	}
 	if err := e.deps.Store.CreateChangeSet(record, files); err != nil {
-		return err
+		return nil, err
 	}
 	status := storage.ChangeSetVerified
 	if err := e.deps.Workspaces.Verify(ws.Path, files); err != nil {
 		status = storage.ChangeSetFailed
 		_ = e.deps.Store.SetChangeSetStatus(changeSetID, status)
-		return fmt.Errorf("change set verification: %w", err)
+		return nil, fmt.Errorf("change set verification: %w", err)
 	}
 	if err := e.deps.Store.SetChangeSetStatus(changeSetID, status); err != nil {
-		return err
+		return nil, err
 	}
 	if e.deps.Artifacts != nil {
 		summary := cs.SummaryMarkdown(proj.ID, run.ID, string(step.State))
 		if _, err := e.deps.Artifacts.Save(proj, "change-set", string(step.State), summary, run.ID); err != nil {
-			return fmt.Errorf("save change set artifact: %w", err)
+			return nil, fmt.Errorf("save change set artifact: %w", err)
 		}
 	}
-	return nil
+	return &capturedChange{ID: changeSetID, Set: cs, Files: files}, nil
 }

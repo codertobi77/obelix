@@ -27,7 +27,7 @@ import (
 
 // Build metadata, overridable at link time with -ldflags.
 var (
-	Version   = "0.6.1"
+	Version   = "0.6.2"
 	Commit    = "none"
 	BuildDate = "unknown"
 )

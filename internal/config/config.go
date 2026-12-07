@@ -20,7 +20,11 @@ type Config struct {
 	Gstack    Gstack    `yaml:"gstack"    json:"gstack"`
 	Storage   Storage   `yaml:"storage"   json:"storage"`
 	Execution Execution `yaml:"execution" json:"execution"`
-	UI        UI        `yaml:"ui"         json:"ui"`
+	// Verification configures the controlled verification runtime: named
+	// commands (never arbitrary executables) and the checks run
+	// automatically at a lifecycle step.
+	Verification Verification `yaml:"verification" json:"verification"`
+	UI           UI           `yaml:"ui"         json:"ui"`
 }
 
 // App holds identity metadata for the application.
@@ -101,11 +105,39 @@ type UI struct {
 	Theme string `yaml:"theme" json:"theme"`
 }
 
+// Verification configures the verification runtime. A workflow or an
+// automatic step suite references checkers; only named commands declared
+// here may spawn a process, with a separate argv and no shell.
+type Verification struct {
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	Timeout int  `yaml:"timeout" json:"timeout"` // seconds, default per command
+	// Presets enables the built-in Go commands (build/test/vet) when a
+	// go.mod is present. They are listed as available commands, never run
+	// unless a check selects them.
+	Presets bool `yaml:"presets" json:"presets"`
+	// Auto maps a workflow step to the checker/command names run after a
+	// successful attempt and before the step may advance.
+	Auto     map[string][]string   `yaml:"auto"     json:"auto"`
+	Commands []VerificationCommand `yaml:"commands" json:"commands"`
+}
+
+// VerificationCommand is one named, controlled command. The executable is
+// never supplied by a workflow file, only by configuration.
+type VerificationCommand struct {
+	Name             string   `yaml:"name"              json:"name"`
+	Description      string   `yaml:"description"       json:"description"`
+	Executable       string   `yaml:"executable"        json:"executable"`
+	Arguments        []string `yaml:"arguments"         json:"arguments"`
+	Timeout          int      `yaml:"timeout"           json:"timeout"`           // seconds
+	WorkingDirectory string   `yaml:"working_directory" json:"working_directory"` // project | workspace
+	Env              []string `yaml:"env"               json:"env"`               // variable names only
+}
+
 // Default returns the built-in default configuration. It mirrors
 // configs/default.yaml, which is the file written by `obelix init`.
 func Default() *Config {
 	return &Config{
-		App:       App{Name: "ΦBelix", Version: "0.6.1"},
+		App:       App{Name: "ΦBelix", Version: "0.6.2"},
 		Workspace: Workspace{Path: "~/.obelix"},
 		Agent:     Agent{Provider: "generic", Timeout: 1800},
 		Gstack:    Gstack{Enabled: true, AutoDiscover: true},
@@ -114,6 +146,12 @@ func Default() *Config {
 			Mode:               "hybrid",
 			MaxParallelTasks:   1,
 			RequireApprovalFor: []string{"architecture", "scope_changes", "deployment", "publishing", "destructive_operations"},
+		},
+		Verification: Verification{
+			Enabled: true,
+			Timeout: 300,
+			Presets: true,
+			Auto:    defaultAutoChecks(),
 		},
 		UI: UI{Mode: "auto", Theme: "dark"},
 	}
@@ -135,6 +173,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Sprintf("agent.timeout must be > 0 (got %d)", c.Agent.Timeout))
 	}
 	c.validateAgentConfig(&errs)
+	c.validateVerification(&errs)
 	if c.Storage.Driver != "sqlite" {
 		errs = append(errs, fmt.Sprintf("storage.driver must be %q (got %q)", "sqlite", c.Storage.Driver))
 	}

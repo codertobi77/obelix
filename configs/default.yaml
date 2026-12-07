@@ -1,6 +1,6 @@
 app:
   name: ΦBelix
-  version: 0.6.1
+  version: 0.6.2
 
 workspace:
   path: ~/.obelix
@@ -46,6 +46,32 @@ execution:
     - deployment
     - publishing
     - destructive_operations
+
+verification:
+  enabled: true
+  timeout: 300
+  # Built-in Go presets (go-build/go-test/go-vet) become available only when
+  # the project has a go.mod; they still run only when a check selects them.
+  presets: true
+  # Checkers run automatically after a successful attempt of each step. A
+  # required failure blocks the transition; skipped checks are recorded as
+  # explicit limitations, never as success.
+  auto:
+    development: [integrity, secrets, go-build]
+    quality_assurance: [integrity, secrets, go-test]
+    security_review: [secrets]
+    delivery: [delivery]
+  # Named commands are the only way to spawn a process. No shell is ever
+  # used: executable plus separate arguments, filtered environment, bounded
+  # timeout and output.
+  # commands:
+  #   - name: lint
+  #     description: run the project linter
+  #     executable: golangci-lint
+  #     arguments: [run]
+  #     timeout: 300
+  #     working_directory: workspace
+  #     env: []
 
 ui:
   mode: auto

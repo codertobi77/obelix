@@ -14,8 +14,9 @@
   3. Seuls des presets internes contrôlés (Go build/test/vet) sont ajoutés
      automatiquement, et uniquement lorsque `go.mod` est présent.
   4. Les résultats sont persistés (`verification_runs`, `checker_results`)
-     et mappés aux preuves existantes. Un check obligatoire en échec bloque
-     la transition ; une approbation humaine ne peut pas le promouvoir.
+     et présentés à côté des preuves existantes ainsi que dans un artefact
+     `verification`. Un check obligatoire en échec bloque la transition ;
+     une approbation humaine ne peut pas le promouvoir.
   5. `skipped` et `blocked` sont des statuts distincts de `passed`. Un
      outil absent produit une limitation explicite, jamais un succès.
   6. Les commandes de tests exécutent du code du projet : elles ne sont pas

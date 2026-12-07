@@ -16,6 +16,7 @@ import (
 	"github.com/obelix-agency/obelix/internal/orchestration"
 	"github.com/obelix-agency/obelix/internal/project"
 	"github.com/obelix-agency/obelix/internal/storage"
+	"github.com/obelix-agency/obelix/internal/verify"
 	"github.com/spf13/cobra"
 )
 
@@ -66,6 +67,7 @@ func buildOrchestration(ctx context.Context, a *app.App) (*orchestrationEnv, err
 		// workspace, so a worktree snapshot never swallows it.
 		AttemptsDir: filepath.Join(a.Home, "attempts"),
 		Workspaces:  a.Workspaces(),
+		Verifier:    verify.New(db, core.SystemClock()),
 	})
 	if ctx != nil {
 		engine.SetContext(ctx)

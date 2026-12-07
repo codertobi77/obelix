@@ -262,6 +262,52 @@ under `~/.obelix/worktrees/<project>/<run>/attempt-N`. See ADR-0011.
   Development, runs without a workspace manager and the legacy single-agent
   path keep working unchanged.
 
+## Verification runtime (v0.6.2)
+
+The evidence checks of v0.5.1 prove that a document exists; they cannot
+prove that the code compiles or that its tests pass. `internal/verify` adds a
+controlled, deterministic verification step between a successful agent
+attempt and the transition it would authorize. See ADR-0012.
+
+- **Closed registry**: `integrity`, `secrets`, `artifacts`, `files`, `git`,
+  `command`, `dependencies`, `delivery` and `prior_checks`. A workflow or the
+  configuration references a checker type and parameters, never an
+  executable.
+- **Named commands**: a process is spawned only through a command declared in
+  `verification.commands`, with an executable plus a separate argv, a
+  working directory confined to `project` or `workspace`, an environment
+  resolved by variable name only, a bounded timeout and bounded output. A
+  shell is refused at validation time; there is no `sh -c` path.
+- **Presets**: `go-build`, `go-test` and `go-vet` are added only when the
+  project has a `go.mod`, and they run only when a check selects them. A
+  declared command with the same name always wins, so a project can replace
+  a preset without editing code.
+- **Automatic suite**: `verification.auto` maps a step to its checks. The
+  defaults run integrity, secret scanning and a build for Development, the
+  test suite for QA, the secret scan for Security and the delivery check for
+  Delivery. Every automatic check is required.
+- **Outcomes**: `passed`, `failed`, `skipped`, `blocked`, `error`. A skipped
+  or blocked check is an explicit limitation and never a pass. An unknown
+  checker is blocked, never ignored.
+- **Blocking**: the suite runs after the deliverable and the change set are
+  captured and before `finishAttempt`. A required failure fails the attempt
+  and is recorded in the run error; no approval can promote it. A command
+  that modifies the workspace fails the step: verification must be
+  read-only, or the recorded change set would be stale.
+- **Persistence**: schema v8 adds `verification_runs` and `checker_results`
+  with the required-failure count, per-check status, duration, exit code and
+  a bounded output excerpt. A Markdown `verification` artifact is always
+  written, including on failure.
+- **Secrets**: the secret checker records a path and a line number, never the
+  matched value. Declared environment variables are resolved at execution
+  time; a declared-but-unset variable is an explicit error.
+- **Commands**: `obelix verify list|checkers|show|run`. A manual run is
+  evidence only, binds an isolated workspace with `--change-set`, and never
+  advances a run.
+- **Limits**: a test or build command executes project code. It is not
+  treated as intrinsically safe; it inherits the operating-system
+  permissions of the ΦBelix process.
+
 ## Orchestration engine
 
 `internal/orchestration` turns a terminal command into a persisted execution:

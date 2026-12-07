@@ -277,6 +277,50 @@ var migrations = []migration{
 			`CREATE INDEX idx_changedfiles_set ON changed_files(change_set_id)`,
 		},
 	},
+	{
+		// Version 8 introduces the verification runtime: one row per
+		// verification campaign and one row per checker result. Bounded
+		// details and output are stored as text; no secret is persisted.
+		Version: 8,
+		Stmts: []string{
+			`CREATE TABLE verification_runs (
+				id              TEXT PRIMARY KEY,
+				project_id      TEXT NOT NULL,
+				run_id          TEXT NOT NULL DEFAULT '',
+				task_id         TEXT NOT NULL DEFAULT '',
+				attempt_id      TEXT NOT NULL DEFAULT '',
+				change_set_id   TEXT NOT NULL DEFAULT '',
+				step            TEXT NOT NULL DEFAULT '',
+				status          TEXT NOT NULL,
+				required_failed INTEGER NOT NULL DEFAULT 0,
+				checks          INTEGER NOT NULL DEFAULT 0,
+				started_at      TEXT NOT NULL DEFAULT '',
+				finished_at     TEXT NOT NULL DEFAULT '',
+				created_at      TEXT NOT NULL
+			)`,
+			`CREATE INDEX idx_verifications_run ON verification_runs(run_id)`,
+			`CREATE INDEX idx_verifications_project ON verification_runs(project_id)`,
+			`CREATE INDEX idx_verifications_changeset ON verification_runs(change_set_id)`,
+			`CREATE TABLE checker_results (
+				id              TEXT PRIMARY KEY,
+				verification_id TEXT NOT NULL,
+				check_id        TEXT NOT NULL DEFAULT '',
+				type            TEXT NOT NULL,
+				description     TEXT NOT NULL DEFAULT '',
+				required        INTEGER NOT NULL DEFAULT 0,
+				status          TEXT NOT NULL,
+				summary         TEXT NOT NULL DEFAULT '',
+				details         TEXT NOT NULL DEFAULT '[]',
+				duration_ms     INTEGER NOT NULL DEFAULT 0,
+				exit_code       INTEGER NOT NULL DEFAULT 0,
+				command         TEXT NOT NULL DEFAULT '',
+				output          TEXT NOT NULL DEFAULT '',
+				error           TEXT NOT NULL DEFAULT '',
+				created_at      TEXT NOT NULL
+			)`,
+			`CREATE INDEX idx_checkerresults_verification ON checker_results(verification_id)`,
+		},
+	},
 }
 
 // Migrate applies all pending migrations in order, each inside a

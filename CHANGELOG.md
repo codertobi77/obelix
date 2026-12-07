@@ -4,6 +4,53 @@ All notable changes to ΦBelix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 semantic versioning.
 
+## 0.6.2 — Verification Runtime
+
+A workflow can no longer declare a step complete on the strength of an agent
+report. The controlled verification suite runs after a successful attempt and
+before the step advances; a required failure blocks the transition.
+
+### Added
+
+- **`internal/verify`**: a closed registry of checkers (`integrity`,
+  `secrets`, `artifacts`, `files`, `git`, `command`, `dependencies`,
+  `delivery`, `prior_checks`), a `Checker` contract and a persisted
+  `Report`. Each result is `passed`, `failed`, `skipped`, `blocked` or
+  `error`; `skipped` and `blocked` never count as a pass.
+- **`verification.commands`**: the only way to spawn a process. A named
+  command declares an executable plus a separate argv, a confined working
+  directory (`project` or `workspace`), an environment by variable name
+  only, and a bounded timeout. Shells are refused at validation time and no
+  `sh -c` exists anywhere in the runner.
+- **Go presets** (`go-build`, `go-test`, `go-vet`) become available only
+  when the project has a `go.mod`, and run only when a check selects them.
+  A declared command of the same name always wins.
+- **`verification.auto`**: maps a lifecycle step to the checkers and named
+  commands run automatically. Defaults: Development runs integrity, secrets
+  and a build; QA runs integrity, secrets and the test suite; Security runs
+  the secret scan; Delivery checks deliverability.
+- **Persistence (schema v8)**: `verification_runs` and `checker_results`
+  record the campaign, the required failures, durations, exit codes and a
+  bounded output excerpt. Details and outputs never contain secret values.
+- **Report artifact**: a Markdown `verification` artifact lists every check
+  and the blocking failures; a failing attempt still records it.
+- **`obelix verify list|checkers|show|run`**: project-scoped inspection and
+  an explicit manual run (`--change-set` binds the isolated workspace of an
+  attempt). A manual run is evidence only: it never advances a run.
+
+### Changed
+
+- The engine runs the configured suite after the deliverable and the change
+  set are captured, and before `finishAttempt`. A required failure fails the
+  attempt with the failing checks in the run error. Approvals, evidence
+  checks and exit criteria cannot promote it.
+- Verification is re-checked against the workspace after the commands run: a
+  command that modifies the tree fails the step instead of leaving a stale
+  change set behind.
+- Secret scanning reports a path and a line number only, never the matched
+  value; declared-but-unset environment variables are explicit errors.
+- Version bumped to `0.6.2`.
+
 ## 0.6.1 — Development Workspace & Change Tracking
 
 The Development step stops editing the user's repository in place. Every

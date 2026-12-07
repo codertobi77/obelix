@@ -31,6 +31,7 @@ import (
 	"github.com/obelix-agency/obelix/internal/project"
 	"github.com/obelix-agency/obelix/internal/skill"
 	"github.com/obelix-agency/obelix/internal/storage"
+	"github.com/obelix-agency/obelix/internal/verify"
 	"github.com/obelix-agency/obelix/internal/workflow"
 	"github.com/obelix-agency/obelix/internal/workflowdef"
 	"github.com/obelix-agency/obelix/internal/workflowpolicy"
@@ -59,6 +60,9 @@ type Deps struct {
 	// Workspaces isolates the Development step in a Git worktree or a
 	// bounded copy. When nil the agent keeps working in the project root.
 	Workspaces *workspace.Manager
+	// Verifier runs the controlled verification suite. When nil, checks
+	// configured for a step are not executed.
+	Verifier *verify.Engine
 }
 
 // Engine coordinates the Discovery→Specification vertical slice and the
@@ -731,8 +735,11 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 	// Capture what the attempt actually changed before the step is allowed
 	// to advance. The change set is the authoritative record: the agent's
 	// own report is untrusted data and is never used as proof of work.
+	var change *capturedChange
 	if ws != nil {
-		if err := e.captureChangeSet(proj, run, task, step, attemptNumber, taskAgentID, ws); err != nil {
+		var err error
+		change, err = e.captureChangeSet(proj, run, task, step, attemptNumber, taskAgentID, ws)
+		if err != nil {
 			return e.failAttempt(proj, run, task, res, err)
 		}
 	}
@@ -744,6 +751,12 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		if _, err := e.deps.Artifacts.Save(proj, step.Deliverable, string(step.State), res.Stdout, run.ID); err != nil {
 			return e.failAttempt(proj, run, task, res, err)
 		}
+	}
+	// The controlled verification suite runs after the attempt produced its
+	// evidence and before the step may advance. A required failure blocks
+	// the transition; human approval can never promote it.
+	if err := e.runVerification(proj, run, task, step, ws, change); err != nil {
+		return e.failAttempt(proj, run, task, res, err)
 	}
 	return e.finishAttempt(proj, run, def, step, task, res, now)
 }
