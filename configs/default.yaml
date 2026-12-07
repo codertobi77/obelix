@@ -1,6 +1,6 @@
 app:
   name: ΦBelix
-  version: 0.1.0
+  version: 0.6.0
 
 workspace:
   path: ~/.obelix
@@ -10,6 +10,23 @@ agent:
   executable: ""
   arguments: []
   timeout: 1800
+  # Optional multi-agent registry. The legacy block above remains valid and
+  # becomes an implicit agent named "default" when executable is set.
+  # Only environment variable *names* are configuration: values are read
+  # from the obelix process at execution time and never persisted.
+  #
+  # default: default
+  # routes:
+  #   engineering: default
+  # agents:
+  #   - id: default
+  #     name: generic
+  #     provider: generic
+  #     executable: claude
+  #     arguments: ["-p"]
+  #     timeout: 1800
+  #     default: true
+  #     env: [ANTHROPIC_API_KEY]
 
 gstack:
   enabled: true

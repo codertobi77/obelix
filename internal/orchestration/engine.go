@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/obelix-agency/obelix/internal/agent"
+	"github.com/obelix-agency/obelix/internal/agentruntime"
 	"github.com/obelix-agency/obelix/internal/approval"
 	"github.com/obelix-agency/obelix/internal/artifact"
 	"github.com/obelix-agency/obelix/internal/config"
@@ -48,12 +49,19 @@ type Deps struct {
 	// Registry resolves declarative workflows (built-in, user, project).
 	// When nil, only the built-in compatibility slice is available.
 	Registry *workflowdef.Registry
+	// Runtime is the multi-agent execution runtime. When nil, the legacy
+	// Agent accessor is used (single agent, no routing plan).
+	Runtime func() (*agentruntime.Runner, error)
+	// AttemptsDir is where captured agent output is written. Empty disables
+	// output files; the attempt metadata row is always recorded.
+	AttemptsDir string
 }
 
 // Engine coordinates the Discovery→Specification vertical slice and the
 // recovery of interrupted runs.
 type Engine struct {
 	deps Deps
+	ctx  context.Context
 }
 
 // Approval kinds used by workflow step gates. Post-execution gates validate
@@ -71,18 +79,36 @@ const DefaultWorkflowRef = "discovery-to-architecture"
 // maxErrorExcerpt bounds the agent stderr kept in run errors.
 const maxErrorExcerpt = 2 << 10 // 2 KiB
 
-// New builds the engine.
-func New(deps Deps) *Engine { return &Engine{deps: deps} }
+// New builds the engine. The execution context defaults to
+// context.Background and can be replaced with SetContext so a CLI
+// cancellation reaches the agent process.
+func New(deps Deps) *Engine { return &Engine{deps: deps, ctx: context.Background()} }
+
+// SetContext sets the context used for agent executions. A nil context is
+// ignored: the engine always has a usable context.
+func (e *Engine) SetContext(ctx context.Context) {
+	if ctx != nil {
+		e.ctx = ctx
+	}
+}
+
+func (e *Engine) executionContext() context.Context {
+	if e.ctx == nil {
+		return context.Background()
+	}
+	return e.ctx
+}
 
 // runOptions are the persisted per-run options; they make --no-skill and
 // the original objective visible in every later inspection of the run.
 type runOptions struct {
-	NoSkill bool   `json:"no_skill,omitempty"`
-	Goal    string `json:"goal,omitempty"`
+	NoSkill   bool        `json:"no_skill,omitempty"`
+	Goal      string      `json:"goal,omitempty"`
+	AgentPlan *agent.Plan `json:"agent_plan,omitempty"`
 }
 
-func runOptionsJSON(noSkill bool, goal string) string {
-	b, _ := json.Marshal(runOptions{NoSkill: noSkill, Goal: goal})
+func runOptionsJSON(noSkill bool, goal string, plan *agent.Plan) string {
+	b, _ := json.Marshal(runOptions{NoSkill: noSkill, Goal: goal, AgentPlan: plan})
 	return string(b)
 }
 
@@ -140,6 +166,10 @@ func (e *Engine) StartWorkflow(proj *storage.Project, opts StartOptions) (*stora
 	if _, _, err := e.resolveSkill(def.Steps[0], opts.NoSkill); err != nil {
 		return nil, err
 	}
+	plan, err := e.buildAgentPlan(def)
+	if err != nil {
+		return nil, err
+	}
 
 	now := core.FormatTime(e.deps.Clock())
 	defJSON, _ := json.Marshal(def)
@@ -163,7 +193,7 @@ func (e *Engine) StartWorkflow(proj *storage.Project, opts StartOptions) (*stora
 			Status:       storage.RunPending,
 			StartedAt:    now,
 			UpdatedAt:    now,
-			Options:      runOptionsJSON(opts.NoSkill, opts.Goal),
+			Options:      runOptionsJSON(opts.NoSkill, opts.Goal, plan),
 		}
 		if err := tx.CreateRun(*run); err != nil {
 			return err
@@ -182,6 +212,31 @@ func (e *Engine) StartWorkflow(proj *storage.Project, opts StartOptions) (*stora
 		return nil, err
 	}
 	return e.executeStep(proj, run, *def, opts.NoSkill, "")
+}
+
+// buildAgentPlan freezes the step→agent routing decision at run start when
+// a runtime is configured. A missing route fails the start instead of
+// silently picking another agent later.
+func (e *Engine) buildAgentPlan(def *workflow.Definition) (*agent.Plan, error) {
+	if e.deps.Runtime == nil {
+		return nil, nil
+	}
+	runner, err := e.deps.Runtime()
+	if err != nil {
+		return nil, err
+	}
+	requests := make([]agent.RouteRequest, 0, len(def.Steps))
+	for _, step := range def.Steps {
+		requests = append(requests, agent.RouteRequest{
+			Step:       string(step.State),
+			Department: step.Department,
+		})
+	}
+	plan, err := runner.Plan(requests)
+	if err != nil {
+		return nil, fmt.Errorf("agent routing: %w", err)
+	}
+	return &plan, nil
 }
 
 // resolveDefinition resolves a workflow reference through the declarative
@@ -530,11 +585,34 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		return nil, err
 	}
 	dep, _ := department.Get(step.Department)
-	ag, _ := e.deps.Agent()
+	if opts.AgentPlan != nil && e.deps.Runtime != nil {
+		runner, err := e.deps.Runtime()
+		if err != nil {
+			return nil, err
+		}
+		if err := runner.ValidatePlan(*opts.AgentPlan); err != nil {
+			return nil, fmt.Errorf("agent plan is no longer valid: %w", err)
+		}
+	}
+	route, err := e.routeForStep(step, opts)
+	if err != nil {
+		return nil, err
+	}
+	taskAgentID := ""
+	if route != nil {
+		taskAgentID = route.AgentID
+	} else if ag, ok := e.deps.Agent(); ok {
+		taskAgentID = ag.Name()
+	}
 	sk, body, err := e.resolveSkill(step, noSkill || opts.NoSkill)
 	if err != nil {
 		return nil, err
 	}
+	attemptNumber, err := e.nextAttemptNumber(run.ID, string(step.State))
+	if err != nil {
+		return nil, err
+	}
+	attemptID := core.NewID("att")
 
 	prevStatus := run.Status
 	// Protected action categories are authorized before the agent runs.
@@ -549,9 +627,10 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 	nowStr := core.FormatTime(now)
 	task := storage.Task{
 		ID: core.NewID("tsk"), RunID: run.ID, Step: string(step.State),
-		DepartmentID: step.Department, SkillRef: skillName(sk), AgentID: ag.Name(),
-		Title:  fmt.Sprintf("%s — %s", step.State, dep.Name),
-		Status: storage.TaskInProgress, CreatedAt: nowStr, UpdatedAt: nowStr,
+		DepartmentID: step.Department, SkillRef: skillName(sk), AgentID: taskAgentID,
+		AttemptID: attemptID,
+		Title:     fmt.Sprintf("%s — %s", step.State, dep.Name),
+		Status:    storage.TaskInProgress, CreatedAt: nowStr, UpdatedAt: nowStr,
 	}
 
 	err = e.deps.Store.Tx(func(tx *storage.Store) error {
@@ -611,11 +690,16 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		Progress:      e.progressLines(proj, run.ID),
 	})
 
-	res, execErr := ag.Execute(context.Background(), agent.Request{
-		Instruction: mission,
-		WorkingDir:  proj.RootPath,
+	res, execErr := e.runAgent(agentRunInput{
+		project: proj,
+		run:     run,
+		task:    task,
+		step:    step,
+		attempt: attemptNumber,
+		agentID: taskAgentID,
+		mission: mission,
 	})
-	if execErr != nil || res.ExitCode != 0 {
+	if execErr != nil || res == nil || res.ExitCode != 0 {
 		return e.failAttempt(proj, run, task, res, execErr)
 	}
 
@@ -628,6 +712,254 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		}
 	}
 	return e.finishAttempt(proj, run, def, step, task, res, now)
+}
+
+// agentRunInput describes one step execution to place on an agent.
+type agentRunInput struct {
+	project *storage.Project
+	run     *storage.WorkflowRun
+	task    storage.Task
+	step    workflow.Step
+	attempt int
+	agentID string
+	mission string
+}
+
+// routeForStep returns the frozen route of a step. A run started before
+// agent plans existed is routed on demand from the same registry, so an
+// upgrade never strands an in-flight run.
+func (e *Engine) routeForStep(step workflow.Step, opts runOptions) (*agent.Route, error) {
+	if e.deps.Runtime == nil {
+		return nil, nil
+	}
+	if opts.AgentPlan != nil {
+		route, ok := opts.AgentPlan.For(string(step.State))
+		if !ok {
+			return nil, fmt.Errorf("agent plan has no route for step %q", step.State)
+		}
+		return &route, nil
+	}
+	runner, err := e.deps.Runtime()
+	if err != nil {
+		return nil, err
+	}
+	route, err := runner.Route(agentruntime.Request{
+		Step:       string(step.State),
+		Department: step.Department,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("agent routing: %w", err)
+	}
+	return &route, nil
+}
+
+// nextAttemptNumber counts the persisted executions of a step in this run.
+// Attempts only grow; a resumed or retried step never reuses a number.
+func (e *Engine) nextAttemptNumber(runID, step string) (int, error) {
+	attempts, err := e.deps.Store.ListExecutionAttempts(runID)
+	if err != nil {
+		return 0, err
+	}
+	max := 0
+	for _, a := range attempts {
+		if a.Step == step && a.Attempt > max {
+			max = a.Attempt
+		}
+	}
+	return max + 1, nil
+}
+
+// runAgent executes one step: through the multi-agent runtime when one is
+// configured, through the legacy single-agent accessor otherwise. The
+// execution context carries CLI cancellation. Every execution whose output
+// exists is persisted before its outcome is interpreted.
+func (e *Engine) runAgent(in agentRunInput) (*agent.Result, error) {
+	ctx := e.executionContext()
+	if e.deps.Runtime == nil {
+		ag, ok := e.deps.Agent()
+		if !ok {
+			return nil, ErrNoAgent
+		}
+		res, err := ag.Execute(ctx, agent.Request{
+			Instruction: in.mission,
+			WorkingDir:  in.project.RootPath,
+		})
+		if res != nil {
+			if saveErr := e.saveLegacyAttempt(in, res); saveErr != nil && err == nil {
+				err = fmt.Errorf("recording execution attempt: %w", saveErr)
+			}
+		}
+		if res == nil && err == nil {
+			err = errors.New("agent produced no result")
+		}
+		return res, err
+	}
+	runner, err := e.deps.Runtime()
+	if err != nil {
+		return nil, err
+	}
+	res, execErr := runner.Run(ctx, agentruntime.Request{
+		RunID:       in.run.ID,
+		TaskID:      in.task.ID,
+		Step:        string(in.step.State),
+		Department:  in.step.Department,
+		AgentID:     in.agentID,
+		Attempt:     in.attempt,
+		Instruction: in.mission,
+		WorkingDir:  in.project.RootPath,
+	})
+	if res == nil {
+		if execErr == nil {
+			execErr = errors.New("agent produced no result")
+		}
+		return nil, execErr
+	}
+	if saveErr := e.saveAttempt(in, res); saveErr != nil {
+		mapped := runtimeToAgentResult(res)
+		if execErr != nil {
+			return mapped, fmt.Errorf("%v; recording execution attempt: %w", execErr, saveErr)
+		}
+		return mapped, fmt.Errorf("recording execution attempt: %w", saveErr)
+	}
+	return runtimeToAgentResult(res), execErr
+}
+
+// runtimeToAgentResult maps the runtime outcome onto the engine's legacy
+// result contract so the existing evidence and failure paths stay shared.
+func runtimeToAgentResult(res *agentruntime.Result) *agent.Result {
+	if res == nil {
+		return nil
+	}
+	return &agent.Result{
+		ExitCode:  res.ExitCode,
+		Stdout:    res.Stdout,
+		Stderr:    res.Stderr,
+		Truncated: res.Truncated,
+		Duration:  res.Duration,
+		Timeout:   res.TimedOut,
+		Cancelled: res.Cancelled,
+	}
+}
+
+// saveAttempt persists one runtime execution: metadata in SQLite, captured
+// streams in 0600 files. Secrets were already masked by the runtime.
+func (e *Engine) saveAttempt(in agentRunInput, res *agentruntime.Result) error {
+	routeJSON := "{}"
+	if b, err := json.Marshal(res.Route); err == nil {
+		routeJSON = string(b)
+	}
+	detectionJSON := "{}"
+	if b, err := json.Marshal(res.Detection); err == nil {
+		detectionJSON = string(b)
+	}
+	return e.createAttempt(storage.ExecutionAttempt{
+		ID:         attemptID(in.task),
+		ProjectID:  in.project.ID,
+		RunID:      in.run.ID,
+		TaskID:     in.task.ID,
+		Step:       string(in.step.State),
+		Attempt:    in.attempt,
+		AgentID:    res.AgentID,
+		Provider:   res.Provider,
+		Status:     res.Outcome,
+		ExitCode:   res.ExitCode,
+		TimedOut:   res.TimedOut,
+		Cancelled:  res.Cancelled,
+		DurationMS: res.Duration.Milliseconds(),
+		StdoutPath: e.writeAttemptStream(in, "stdout", res.Stdout),
+		StderrPath: e.writeAttemptStream(in, "stderr", res.Stderr),
+		Error:      res.Error,
+		Route:      routeJSON,
+		Detection:  detectionJSON,
+		StartedAt:  core.FormatTime(res.StartedAt),
+		FinishedAt: core.FormatTime(res.FinishedAt),
+		CreatedAt:  core.FormatTime(e.deps.Clock()),
+	})
+}
+
+// saveLegacyAttempt records an execution that did not go through a
+// configured runtime: routing and detection are unknown, the outcome is
+// derived from the exit code.
+func (e *Engine) saveLegacyAttempt(in agentRunInput, res *agent.Result) error {
+	status := "succeeded"
+	switch {
+	case res.Timeout:
+		status = agentruntime.OutcomeTimeout
+	case res.Cancelled:
+		status = agentruntime.OutcomeCancelled
+	case res.ExitCode != 0:
+		status = agentruntime.OutcomeFailed
+	}
+	finished := e.deps.Clock()
+	return e.createAttempt(storage.ExecutionAttempt{
+		ID:         attemptID(in.task),
+		ProjectID:  in.project.ID,
+		RunID:      in.run.ID,
+		TaskID:     in.task.ID,
+		Step:       string(in.step.State),
+		Attempt:    in.attempt,
+		AgentID:    in.task.AgentID,
+		Status:     status,
+		ExitCode:   res.ExitCode,
+		TimedOut:   res.Timeout,
+		Cancelled:  res.Cancelled,
+		DurationMS: res.Duration.Milliseconds(),
+		StdoutPath: e.writeAttemptStream(in, "stdout", res.Stdout),
+		StderrPath: e.writeAttemptStream(in, "stderr", res.Stderr),
+		Route:      "{}",
+		Detection:  "{}",
+		StartedAt:  core.FormatTime(finished.Add(-res.Duration)),
+		FinishedAt: core.FormatTime(finished),
+		CreatedAt:  core.FormatTime(finished),
+	})
+}
+
+func (e *Engine) createAttempt(a storage.ExecutionAttempt) error {
+	return e.deps.Store.CreateExecutionAttempt(a)
+}
+
+// writeAttemptStream stores one captured stream outside the project and
+// outside SQLite. An empty content or an unconfigured directory leaves the
+// path empty rather than writing an empty file.
+func (e *Engine) writeAttemptStream(in agentRunInput, stream, content string) string {
+	if e.deps.AttemptsDir == "" || content == "" {
+		return ""
+	}
+	dir := filepath.Join(e.deps.AttemptsDir, safeComponent(in.run.ID))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	name := fmt.Sprintf("%s-attempt%d.%s", safeComponent(string(in.step.State)), in.attempt, stream)
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return ""
+	}
+	return path
+}
+
+// safeComponent keeps a path segment free of separators and traversal
+// components. IDs and workflow states are already safe; this is defense in
+// depth for values reaching the filesystem.
+func safeComponent(value string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		default:
+			return '-'
+		}
+	}, value)
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		return "unknown"
+	}
+	return cleaned
+}
+
+func attemptID(task storage.Task) string {
+	if task.AttemptID != "" {
+		return task.AttemptID
+	}
+	return core.NewID("att")
 }
 
 // requestPreApproval pauses a run before its protected action executes and
@@ -1152,8 +1484,14 @@ func describeAgentFailure(res *agent.Result, execErr error) string {
 			reason = fmt.Sprintf("agent timed out after %s", res.Duration)
 		}
 		return reason
+	case execErr != nil && errors.Is(execErr, agent.ErrCancelled):
+		return "agent execution was cancelled"
+	case execErr != nil && errors.Is(execErr, agentruntime.ErrUnavailable):
+		return fmt.Sprintf("agent unavailable: %v", execErr)
 	case execErr != nil:
 		return fmt.Sprintf("agent failed to run: %v", execErr)
+	case res == nil:
+		return "agent produced no result"
 	default:
 		reason := fmt.Sprintf("agent exited with code %d", res.ExitCode)
 		if excerpt := excerpt(res.Stderr, maxErrorExcerpt); excerpt != "" {

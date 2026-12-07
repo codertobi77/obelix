@@ -128,8 +128,10 @@ type dbInfo struct {
 
 type agentInfo struct {
 	Configured bool   `json:"configured"`
+	ID         string `json:"id,omitempty"`
 	Provider   string `json:"provider,omitempty"`
 	Executable string `json:"executable,omitempty"`
+	Agents     int    `json:"agents,omitempty"`
 	Found      bool   `json:"found"`
 	Version    string `json:"version,omitempty"`
 }
@@ -163,6 +165,16 @@ func collectStatus(a *app.App) (*statusInfo, error) {
 			Note:     "skills are discovered dynamically from gstack",
 			Disabled: !a.Cfg().Gstack.Enabled,
 		},
+	}
+	// The effective default agent may come from the multi-agent registry
+	// rather than the legacy top-level block.
+	if _, spec, err := a.DefaultAgent(); err == nil {
+		info.Agent.ID = spec.ID
+		info.Agent.Provider = spec.Provider
+		info.Agent.Executable = spec.Executable
+	}
+	if registry, err := a.AgentRegistry(); err == nil {
+		info.Agent.Agents = len(registry.Specs())
 	}
 	if g.store != nil {
 		v, err := g.store.CurrentVersion()

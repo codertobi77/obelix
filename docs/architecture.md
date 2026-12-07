@@ -184,6 +184,46 @@ categories names them all — and the JSON payload adds an `effective_gates`
 array keyed by step with `pre_categories`/`post_categories` alongside the gate
 list; `workflow show --raw` remains the declaration only.
 
+## Agent runtime and routing (v0.6)
+
+Agents remain external processes; v0.6 turns the single adapter into a
+provider-agnostic runtime. See ADR-0010 for the decision and the trade-offs.
+
+- **Registry**: configuration declares any number of agents (`agent.agents[]`)
+  with a provider, executable, fixed arguments, timeout, departments,
+  fallback and environment-variable *names*. The legacy
+  `agent.provider/executable/arguments` block stays valid and becomes an
+  implicit agent named `default`, so v0.5 configurations and outputs are
+  unchanged.
+- **Deterministic routing**: an explicit agent ID wins, then the unique
+  enabled agent serving the step's department, then the designated
+  department default, then the global default. Several candidates without a
+  designated default is an error; ΦBelix never silently substitutes one
+  agent for another.
+- **Frozen plan**: the full step→agent decision is computed once when the run
+  starts and persisted in the run options. Every attempt — including after a
+  resume — validates and reuses that plan; a plan naming a removed or
+  disabled agent fails explicitly instead of re-routing.
+- **Execution**: `internal/process` runs the executable with a separate argv
+  (no shell), an allowlisted environment, bounded output buffers, and a Unix
+  process group terminated with SIGTERM then SIGKILL on timeout or
+  cancellation. CLI cancellation reaches the agent through the engine's
+  execution context.
+- **Secrets**: configuration stores environment variable names only. Values
+  are resolved from the ΦBelix process at execution time; a declared but
+  unset variable is an explicit error, and values of four characters or more
+  are replaced by `***` in both captured and streamed output. Secret values
+  never enter SQLite, events, logs or attempt files.
+- **Attempts**: every execution is recorded in `execution_attempts` (agent,
+  provider, route, detection, outcome, exit code, duration, timeout and
+  cancellation flags). Captured streams are written to
+  `~/.obelix/attempts/<run>/<step>-attemptN.{stdout,stderr}` with mode 0600;
+  the database keeps only paths and metadata. Tasks reference their attempt
+  through `tasks.attempt_id`.
+- **Backward compatibility**: schema v6 is additive (agent columns, attempt
+  table, task attempt reference); existing runs, configs and the Generic
+  adapter keep working.
+
 ## Orchestration engine
 
 `internal/orchestration` turns a terminal command into a persisted execution:

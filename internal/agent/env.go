@@ -25,6 +25,16 @@ var envAllowlist = []string{
 	"XDG_DATA_HOME",
 }
 
+// reservedEnv lists the runtime-controlled variables. An agent
+// specification may not declare them: values are inherited from the ΦBelix
+// environment only, so a configuration cannot redirect PATH or HOME.
+var reservedEnv = map[string]bool{
+	"PATH": true, "HOME": true, "LANG": true, "LC_ALL": true,
+	"TERM": true, "TMPDIR": true, "TZ": true, "USER": true,
+	"SHELL": true, "PWD": true, "XDG_CONFIG_HOME": true,
+	"XDG_DATA_HOME": true,
+}
+
 // sanitizedEnv builds the environment for a child process: the allowlisted
 // parent variables followed by the explicit extra variables. Extra keys
 // must be well-formed names and may not override the allowlist.
@@ -50,6 +60,14 @@ func sanitizedEnv(extra map[string]string) []string {
 	}
 	return out
 }
+
+// ValidEnvName reports whether a name is a well-formed environment
+// variable name.
+func ValidEnvName(k string) bool { return validEnvKey(k) }
+
+// ReservedEnvName reports whether a variable is controlled by the runtime
+// and may not be declared by an agent configuration.
+func ReservedEnvName(k string) bool { return reservedEnv[k] }
 
 func validEnvKey(k string) bool {
 	if k == "" || strings.ContainsAny(k, "=\n\r") {

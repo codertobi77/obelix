@@ -171,6 +171,46 @@ var migrations = []migration{
 			`CREATE INDEX idx_workflows_project_name ON workflows(project_id, name)`,
 		},
 	},
+	{
+		// Version 6 introduces the agent runtime: persisted execution
+		// attempts, the declarative agent specification (non-secret
+		// projection only) and the attempt attached to a task.
+		Version: 6,
+		Stmts: []string{
+			`ALTER TABLE agents ADD COLUMN config TEXT NOT NULL DEFAULT '{}'`,
+			`ALTER TABLE agents ADD COLUMN departments TEXT NOT NULL DEFAULT '[]'`,
+			`ALTER TABLE agents ADD COLUMN capabilities TEXT NOT NULL DEFAULT '{}'`,
+			`ALTER TABLE agents ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1`,
+			`ALTER TABLE agents ADD COLUMN last_detected_at TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tasks ADD COLUMN attempt_id TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE execution_attempts (
+				id          TEXT PRIMARY KEY,
+				project_id  TEXT NOT NULL DEFAULT '',
+				run_id      TEXT NOT NULL DEFAULT '',
+				task_id     TEXT NOT NULL DEFAULT '',
+				step        TEXT NOT NULL DEFAULT '',
+				attempt     INTEGER NOT NULL DEFAULT 1,
+				agent_id    TEXT NOT NULL DEFAULT '',
+				provider    TEXT NOT NULL DEFAULT '',
+				status      TEXT NOT NULL,
+				exit_code   INTEGER NOT NULL DEFAULT 0,
+				timed_out   INTEGER NOT NULL DEFAULT 0,
+				cancelled   INTEGER NOT NULL DEFAULT 0,
+				duration_ms INTEGER NOT NULL DEFAULT 0,
+				stdout_path TEXT NOT NULL DEFAULT '',
+				stderr_path TEXT NOT NULL DEFAULT '',
+				error       TEXT NOT NULL DEFAULT '',
+				route       TEXT NOT NULL DEFAULT '{}',
+				detection   TEXT NOT NULL DEFAULT '{}',
+				started_at  TEXT NOT NULL DEFAULT '',
+				finished_at TEXT NOT NULL DEFAULT '',
+				created_at  TEXT NOT NULL
+			)`,
+			`CREATE INDEX idx_attempts_run ON execution_attempts(run_id)`,
+			`CREATE INDEX idx_attempts_task ON execution_attempts(task_id)`,
+			`CREATE INDEX idx_attempts_agent ON execution_attempts(agent_id)`,
+		},
+	},
 }
 
 // Migrate applies all pending migrations in order, each inside a

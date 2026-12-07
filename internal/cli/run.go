@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"io"
 	"os/user"
+	"path/filepath"
 	"strings"
+
+	"context"
 
 	"github.com/obelix-agency/obelix/internal/app"
 	"github.com/obelix-agency/obelix/internal/artifact"
@@ -39,7 +42,7 @@ type orchestrationEnv struct {
 	proj   *storage.Project
 }
 
-func buildOrchestration(a *app.App) (*orchestrationEnv, error) {
+func buildOrchestration(ctx context.Context, a *app.App) (*orchestrationEnv, error) {
 	db, err := a.DB()
 	if err != nil {
 		return nil, err
@@ -58,7 +61,14 @@ func buildOrchestration(a *app.App) (*orchestrationEnv, error) {
 		Artifacts: artifact.New(db, core.SystemClock()),
 		Clock:     core.SystemClock(),
 		Registry:  workflowRegistry(a),
+		Runtime:   a.AgentRuntime,
+		// Captured agent output stays outside the project, in the global
+		// workspace, so a worktree snapshot never swallows it.
+		AttemptsDir: filepath.Join(a.Home, "attempts"),
 	})
+	if ctx != nil {
+		engine.SetContext(ctx)
+	}
 	return &orchestrationEnv{engine: engine, proj: proj}, nil
 }
 
@@ -102,7 +112,7 @@ func newRunStartCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 			if legacyStep != "" && workflowRef != "" {
 				return fmt.Errorf("give either the legacy `run start discovery` form or --workflow, not both")
 			}
-			env, err := buildOrchestration(a)
+			env, err := buildOrchestration(cmd.Context(), a)
 			if err != nil {
 				return err
 			}
@@ -134,7 +144,7 @@ func newRunResumeCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 		Short: "Execute the next step of a run, or recover an interrupted one",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			env, err := buildOrchestration(a)
+			env, err := buildOrchestration(cmd.Context(), a)
 			if err != nil {
 				return err
 			}
@@ -156,7 +166,7 @@ func newRunCancelCmd(a *app.App, out, errOut io.Writer) *cobra.Command {
 		Short: "Cancel a run that is not executing",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			env, err := buildOrchestration(a)
+			env, err := buildOrchestration(cmd.Context(), a)
 			if err != nil {
 				return err
 			}

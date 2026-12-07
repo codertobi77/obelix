@@ -69,6 +69,7 @@ func New(a *app.App, out, errOut io.Writer) *cobra.Command {
 		newDoctorCmd(a, out, errOut),
 		newStatusCmd(a, out),
 		newConfigCmd(a, out),
+		newAgentCmd(a, out, errOut),
 		newSkillsCmd(a, out, errOut),
 		newTeamCmd(a, out),
 		newWorkflowsCmd(a, out),

@@ -6,6 +6,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,7 +26,7 @@ import (
 
 // Build metadata, overridable at link time with -ldflags.
 var (
-	Version   = "0.5.1"
+	Version   = "0.6.0"
 	Commit    = "none"
 	BuildDate = "unknown"
 )
@@ -44,6 +45,10 @@ type App struct {
 	gstack       *gstack.Installation
 	gstackErr    error
 	gstackLoaded bool
+
+	agents       *agent.Registry
+	agentsErr    error
+	agentsLoaded bool
 }
 
 // New creates the composition root without loading any configuration.
@@ -134,20 +139,15 @@ func (a *App) Skills() ([]skill.Skill, []skill.Issue, error) {
 	return gstack.NewProvider(inst).Discover(context.Background())
 }
 
-// ActiveAgent returns the configured agent adapter, or ok=false when no
-// agent is configured. Detecting the agent is left to the caller.
+// ActiveAgent returns the configured default agent adapter, or
+// ok=false when no agent is configured. Detecting the agent is left to the
+// caller.
 func (a *App) ActiveAgent() (agent.Agent, bool) {
-	if a.cfg.Agent.Executable == "" {
+	ag, _, err := a.DefaultAgent()
+	if err != nil {
 		return nil, false
 	}
-	g := agent.NewGeneric(
-		a.cfg.Agent.Provider,
-		a.cfg.Agent.Executable,
-		a.cfg.Agent.Arguments,
-		time.Duration(a.cfg.Agent.Timeout)*time.Second,
-	)
-	g.SetLogger(a.Log)
-	return g, true
+	return ag, true
 }
 
 // InitItem describes one workspace element touched by initialization.
@@ -190,23 +190,32 @@ func (a *App) InitWorkspace() ([]InitItem, error) {
 // RegisterAgent records the configured agent in the database after a
 // successful detection, for traceability.
 func (a *App) RegisterAgent(db *storage.Store, det agent.Detection) error {
-	ag, ok := a.ActiveAgent()
-	if !ok {
+	ag, spec, err := a.DefaultAgent()
+	if errors.Is(err, agent.ErrNoAgentConfigured) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	now := core.FormatTime(time.Now())
 	status := "missing"
 	if det.Found {
 		status = "detected"
 	}
+	enabled := !spec.Disabled
 	return db.UpsertAgent(storage.AgentRecord{
 		ID:              core.NewID("agt"),
-		Name:            ag.Name(),
-		Provider:        a.cfg.Agent.Provider,
-		Executable:      a.cfg.Agent.Executable,
-		Arguments:       marshalArgs(a.cfg.Agent.Arguments),
+		Name:            spec.ID,
+		Provider:        spec.Provider,
+		Executable:      spec.Executable,
+		Arguments:       marshalArgs(spec.Arguments),
 		DetectedVersion: det.Version,
 		Status:          status,
+		Config:          marshalJSON(spec),
+		Departments:     marshalJSON(spec.Departments),
+		Capabilities:    marshalJSON(ag.Capabilities()),
+		Enabled:         enabled,
+		LastDetectedAt:  now,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	})
@@ -231,6 +240,14 @@ func marshalArgs(args []string) string {
 	data, err := json.Marshal(args)
 	if err != nil {
 		return "[]"
+	}
+	return string(data)
+}
+
+func marshalJSON(value any) string {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return "null"
 	}
 	return string(data)
 }

@@ -4,6 +4,73 @@ All notable changes to ΦBelix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 semantic versioning.
 
+## 0.6.0 — Agent Runtime Core
+
+The first v0.6 milestone turns the single-agent adapter into a
+provider-agnostic runtime. Agents stay external processes; ΦBelix still
+embeds no model and needs no server. Legacy v0.5.1 configurations, runs and
+the `Generic` adapter remain valid.
+
+### Added
+
+- **`internal/process`**: one safe execution primitive. Executables receive a
+  separate argv (never a shell string), an allowlisted environment and
+  bounded per-stream capture. On Unix the whole process group is terminated
+  with SIGTERM, then SIGKILL after a grace period, on timeout or
+  cancellation.
+- **Multi-agent configuration**: `agent.agents[]` declares any number of
+  agents with `id`, `name`, `provider`, `executable`, `arguments`, `timeout`,
+  `departments`, `default`, `department_default`, `fallback`, `env` (variable
+  names only) and `disabled`. `agent.default` names the global fallback and
+  `agent.routes` maps departments to agents. Validation refuses duplicate
+  IDs, several defaults, unknown departments/fallbacks, ambiguous departments
+  and invalid environment names.
+- **`internal/agent` registry and router**: adapter factories, duplicate-safe
+  registration, capability projection and a deterministic route resolver
+  (explicit ID → unique department agent → department default → global
+  default). Ambiguity and absence are errors, never a silent substitution.
+  A run freezes its complete step→agent plan at start and reuses it on every
+  attempt and resume.
+- **`internal/agentruntime`**: the execution lifecycle. It resolves the
+  route, probes availability, uses the declared fallback only when the
+  routed agent is genuinely unavailable, resolves declared environment
+  variables at execution time, masks captured and streamed secret values,
+  and classifies each outcome as `succeeded`, `failed`, `timeout`,
+  `cancelled`, `unavailable` or `error`.
+- **`execution_attempts` (schema v6)**: every execution is persisted with
+  its agent, provider, route, detection, outcome, exit code, duration,
+  timeout/cancellation flags and error. Captured streams are written under
+  `~/.obelix/attempts/<run>/` with mode `0600`; the database keeps metadata
+  and paths only. `tasks.attempt_id` links a task to its execution and
+  `agents` gains the runtime columns needed by the registry.
+- **`obelix agent list|show|detect|capabilities|test`**: inspect the
+  configured agents, their routes and effective capabilities, detect their
+  executables, or run one instruction through the runtime without a
+  workflow. `--json` emits a single document; captured output is masked.
+
+### Changed
+
+- **Workflow execution goes through the runtime** when agents are
+  configured: the engine resolves the frozen route per department, records
+  the task `agent_id` and `attempt_id`, persists the attempt, and reuses the
+  legacy evidence, approval and artifact paths. Without a configured runtime
+  the legacy single-agent path still runs, now with context cancellation.
+- **CLI cancellation propagates**: `run start`, `run resume` and `run cancel`
+  pass the Cobra command context into the engine; cancelling the command
+  terminates the agent process group.
+- **Status reports the effective default agent** (including a multi-agent
+  registry) and the number of configured agents.
+- Version bumped to `0.6.0`.
+
+### Security
+
+- No shell interpolation: instructions and arguments are passed as an argv.
+- No secret values in configuration, SQLite, events, logs or attempt files;
+  declared secret values of four characters or more are masked as `***`.
+- A declared-but-unset environment variable fails the execution explicitly
+  instead of silently weakening the agent's environment.
+- A Git worktree is never presented as a security sandbox.
+
 ## 0.5.1 — Project Isolation & Effective Gates
 
 A focused patch release that closes the v0.5.0 audit findings. The workflow

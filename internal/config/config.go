@@ -43,6 +43,35 @@ type Agent struct {
 	Executable string   `yaml:"executable" json:"executable"`
 	Arguments  []string `yaml:"arguments"  json:"arguments"`
 	Timeout    int      `yaml:"timeout"    json:"timeout"` // seconds
+
+	// Default names the global fallback agent. It replaces the legacy
+	// implicit default when agents are declared explicitly.
+	Default string `yaml:"default" json:"default"`
+	// Routes maps a department ID to an agent ID. A route is a shortcut
+	// for listing the department in that agent's departments.
+	Routes map[string]string `yaml:"routes" json:"routes"`
+	// Agents declares the multi-agent registry. The legacy top-level
+	// provider/executable/arguments remain valid and define an implicit
+	// agent named "default" when executable is set.
+	Agents []AgentSpec `yaml:"agents" json:"agents"`
+}
+
+// AgentSpec is the configuration of one external agent. No secret value
+// is ever stored here: Env lists variable names, resolved at execution
+// time from the ΦBelix process.
+type AgentSpec struct {
+	ID                string   `yaml:"id"                 json:"id"`
+	Name              string   `yaml:"name"               json:"name"`
+	Provider          string   `yaml:"provider"           json:"provider"`
+	Executable        string   `yaml:"executable"         json:"executable"`
+	Arguments         []string `yaml:"arguments"          json:"arguments"`
+	Timeout           int      `yaml:"timeout"            json:"timeout"` // seconds, 0 = global default
+	Departments       []string `yaml:"departments"        json:"departments"`
+	Default           bool     `yaml:"default"            json:"default"`
+	DepartmentDefault bool     `yaml:"department_default" json:"department_default"`
+	Fallback          string   `yaml:"fallback"           json:"fallback"`
+	Env               []string `yaml:"env"                json:"env"`
+	Disabled          bool     `yaml:"disabled"           json:"disabled"`
 }
 
 // Gstack configures the gstack dependency. Path, when set, takes priority
@@ -76,7 +105,7 @@ type UI struct {
 // configs/default.yaml, which is the file written by `obelix init`.
 func Default() *Config {
 	return &Config{
-		App:       App{Name: "ΦBelix", Version: "0.1.0"},
+		App:       App{Name: "ΦBelix", Version: "0.6.0"},
 		Workspace: Workspace{Path: "~/.obelix"},
 		Agent:     Agent{Provider: "generic", Timeout: 1800},
 		Gstack:    Gstack{Enabled: true, AutoDiscover: true},
@@ -105,6 +134,7 @@ func (c *Config) Validate() error {
 	if c.Agent.Timeout <= 0 {
 		errs = append(errs, fmt.Sprintf("agent.timeout must be > 0 (got %d)", c.Agent.Timeout))
 	}
+	c.validateAgentConfig(&errs)
 	if c.Storage.Driver != "sqlite" {
 		errs = append(errs, fmt.Sprintf("storage.driver must be %q (got %q)", "sqlite", c.Storage.Driver))
 	}

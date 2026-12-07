@@ -21,19 +21,29 @@ Agent sessions are powerful, but they are poor units of delivery. Context drifts
 
 ## How it works
 
-```mermaid
-flowchart TD
-  CLI["CLI / TUI"] --> REG["Workflow registry<br/>builtin · user · project"]
-  REG --> ENG["Orchestration engine"]
-  ENG --> AGENT["External coding agent<br/>(one-shot process)"]
-  AGENT --> ART["Artifact on disk"]
-  ART --> EVID["Deterministic evidence"]
-  EVID --> GATE{"Approval gate?"}
-  GATE -- yes --> HUMAN["Human decision"]
-  GATE -- no --> NEXT["Next step"]
-  HUMAN --> NEXT
-  NEXT --> ENG
-  ENG <--> DB[("SQLite<br/>runs · snapshots · events")]
+```text
+CLI / TUI
+   │
+   ▼
+Workflow registry (builtin / user / project)
+   │
+   ▼
+Orchestration engine ◀──────────────▶ SQLite
+   │                                 (runs / snapshots / events)
+   ▼
+External coding agent (one-shot process)
+   │
+   ▼
+Artifact on disk
+   │
+   ▼
+Deterministic evidence
+   │
+   ▼
+Approval gate?
+   │
+   ├── yes ──▶ Human decision ──┐
+   └── no ──────────────────────┴──▶ Next step ──▶ Orchestration engine (repeat)
 ```
 
 Pre-execution authorization for `deployment`, `publishing`, and `destructive_operations` is decided before the agent process starts; the gate shown here is the post-execution review.

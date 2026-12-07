@@ -21,8 +21,16 @@ type AgentRecord struct {
 	Arguments       string `json:"arguments"` // JSON array of fixed arguments
 	DetectedVersion string `json:"detected_version"`
 	Status          string `json:"status"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
+	// Config, Departments and Capabilities are JSON projections of the
+	// declarative agent specification. No secret value is ever stored:
+	// Env entries are variable names only.
+	Config         string `json:"config"`
+	Departments    string `json:"departments"`
+	Capabilities   string `json:"capabilities"`
+	Enabled        bool   `json:"enabled"`
+	LastDetectedAt string `json:"last_detected_at"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // Workflow is a workflow definition attached to a project.
@@ -88,6 +96,17 @@ const (
 	TaskInterrupted = "interrupted"
 )
 
+// Execution attempt status values. They mirror agentruntime outcomes
+// without importing the runtime package into storage.
+const (
+	AttemptSucceeded   = "succeeded"
+	AttemptFailed      = "failed"
+	AttemptTimeout     = "timeout"
+	AttemptCancelled   = "cancelled"
+	AttemptUnavailable = "unavailable"
+	AttemptError       = "error"
+)
+
 // Evidence status values.
 const (
 	EvidencePassed             = "passed"
@@ -106,8 +125,35 @@ type Task struct {
 	Title        string `json:"title"`
 	Status       string `json:"status"` // pending | in_progress | done | blocked | failed
 	OutputRef    string `json:"output_ref"`
+	AttemptID    string `json:"attempt_id"`
 	CreatedAt    string `json:"created_at"`
 	UpdatedAt    string `json:"updated_at"`
+}
+
+// ExecutionAttempt is one persisted agent execution. The captured output
+// itself stays on disk in 0600 files; the row keeps metadata only.
+type ExecutionAttempt struct {
+	ID         string `json:"id"`
+	ProjectID  string `json:"project_id"`
+	RunID      string `json:"run_id"`
+	TaskID     string `json:"task_id"`
+	Step       string `json:"step"`
+	Attempt    int    `json:"attempt"`
+	AgentID    string `json:"agent_id"`
+	Provider   string `json:"provider"`
+	Status     string `json:"status"`
+	ExitCode   int    `json:"exit_code"`
+	TimedOut   bool   `json:"timed_out"`
+	Cancelled  bool   `json:"cancelled"`
+	DurationMS int64  `json:"duration_ms"`
+	StdoutPath string `json:"stdout_path"`
+	StderrPath string `json:"stderr_path"`
+	Error      string `json:"error"`
+	Route      string `json:"route"`     // JSON route decision
+	Detection  string `json:"detection"` // JSON detection result
+	StartedAt  string `json:"started_at"`
+	FinishedAt string `json:"finished_at"`
+	CreatedAt  string `json:"created_at"`
 }
 
 // Approval is a recorded human decision. Sensitive categories always go

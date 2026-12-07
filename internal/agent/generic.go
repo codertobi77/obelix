@@ -8,8 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/obelix-agency/obelix/internal/process"
 )
 
 // Defaults for the generic adapter.
@@ -23,8 +24,28 @@ const (
 	InstructionPlaceholder = "{instruction}"
 )
 
-// ErrTimeout is returned when the agent process exceeds its deadline.
-var ErrTimeout = errors.New("agent process timed out")
+// Adapter errors. A non-zero exit code is a valid result, not an error.
+var (
+	// ErrTimeout is returned when the agent process exceeds its deadline.
+	ErrTimeout = errors.New("agent process timed out")
+	// ErrCancelled is returned when the caller cancelled the execution.
+	ErrCancelled = errors.New("agent process cancelled")
+)
+
+// Stream names one captured output stream.
+type Stream string
+
+// Output streams.
+const (
+	StreamStdout Stream = "stdout"
+	StreamStderr Stream = "stderr"
+)
+
+// OutputFunc receives output chunks as the process produces them. It is
+// called synchronously from the copying goroutine: a slow callback applies
+// backpressure to the child process. Chunks are not secret-masked by the
+// adapter; the runtime does that.
+type OutputFunc func(stream Stream, chunk []byte)
 
 // logger is the minimal logging surface used to trace executions;
 // *slog.Logger satisfies it.
@@ -35,7 +56,8 @@ type logger interface {
 // Generic drives any external executable as a one-shot agent. Arguments
 // are passed to the OS unmodified (no shell involved). The child process
 // inherits only an allowlisted environment, and both output streams are
-// capped to bound memory usage.
+// capped to bound memory usage. Timeout and cancellation terminate the
+// whole process group on Unix.
 type Generic struct {
 	name       string
 	executable string
@@ -74,6 +96,7 @@ func (g *Generic) Capabilities() Capabilities {
 		Communication:   "oneshot-stdio",
 		SupportsVersion: true,
 		Interactive:     false,
+		Streaming:       true,
 	}
 }
 
@@ -87,13 +110,18 @@ func (g *Generic) Detect(ctx context.Context) (Detection, error) {
 	det := Detection{Found: true, Path: path}
 	vctx, cancel := context.WithTimeout(ctx, versionProbeTime)
 	defer cancel()
-	cmd := exec.CommandContext(vctx, path, "--version")
-	cmd.Env = sanitizedEnv(nil)
-	out, err := cmd.Output()
-	if err == nil {
-		if line := firstLine(string(out)); line != "" {
-			det.Version = line
-		}
+	out := process.NewCapWriter(64 << 10)
+	_, _ = process.Run(vctx, process.Spec{
+		Name:    "agent " + g.name + " version",
+		Path:    path,
+		Args:    []string{"--version"},
+		Env:     sanitizedEnv(nil),
+		Timeout: versionProbeTime,
+		Grace:   time.Second,
+		Stdout:  out,
+	})
+	if line := firstLine(out.String()); line != "" {
+		det.Version = line
 	}
 	return det, nil
 }
@@ -106,9 +134,6 @@ func (g *Generic) Execute(ctx context.Context, req Request) (*Result, error) {
 	if req.Timeout > 0 && req.Timeout < timeout {
 		timeout = req.Timeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	dir := req.WorkingDir
 	if dir == "" {
 		cwd, err := os.Getwd()
@@ -123,58 +148,70 @@ func (g *Generic) Execute(ctx context.Context, req Request) (*Result, error) {
 	}
 
 	args, inArgs := resolveArgs(g.args, req.Instruction)
-	start := time.Now()
-	cmd := exec.CommandContext(ctx, g.executable, args...)
-	cmd.Dir = abs
-	cmd.Env = sanitizedEnv(req.Env)
-	cmd.WaitDelay = 5 * time.Second
-
-	ob := newLimitWriter(g.stdoutCap)
-	eb := newLimitWriter(g.stderrCap)
-	cmd.Stdout = ob
-	cmd.Stderr = eb
-
+	var stdin io.Reader
 	if !inArgs {
-		stdin, err := cmd.StdinPipe()
-		if err != nil {
-			return nil, fmt.Errorf("agent %q: stdin pipe: %w", g.name, err)
-		}
-		go func() {
-			defer stdin.Close()
-			_, _ = io.WriteString(stdin, req.Instruction)
-		}()
+		stdin = strings.NewReader(req.Instruction)
 	}
+	ob := process.NewCapWriter(g.stdoutCap)
+	eb := process.NewCapWriter(g.stderrCap)
 
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("agent %q: start %q: %w", g.name, g.executable, err)
-	}
-	waitErr := cmd.Wait()
-	res := &Result{
+	started := time.Now()
+	res, runErr := process.Run(ctx, process.Spec{
+		Name:    "agent " + g.name,
+		Path:    g.executable,
+		Args:    args,
+		Dir:     abs,
+		Env:     sanitizedEnv(req.Env),
+		Timeout: timeout,
+		Stdin:   stdin,
+		Stdout:  &notifyWriter{w: ob, stream: StreamStdout, fn: req.Output},
+		Stderr:  &notifyWriter{w: eb, stream: StreamStderr, fn: req.Output},
+	})
+	result := &Result{
 		Stdout:    ob.String(),
 		Stderr:    eb.String(),
-		Truncated: ob.truncated || eb.truncated,
-		Duration:  time.Since(start),
+		Truncated: ob.Truncated() || eb.Truncated(),
+		Duration:  time.Since(started),
 	}
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		switch {
-		case ctx.Err() != nil:
-			res.Timeout = true
-			return res, fmt.Errorf("agent %q: %w (after %s)", g.name, ErrTimeout, timeout)
-		case errors.As(waitErr, &exitErr):
-			res.ExitCode = exitErr.ExitCode()
-		default:
-			return res, fmt.Errorf("agent %q: start %q: %w", g.name, g.executable, waitErr)
-		}
+	if res != nil {
+		result.ExitCode = res.ExitCode
+		result.Timeout = res.TimedOut
+		result.Cancelled = res.Cancelled
+		result.Duration = res.Duration
+	}
+	switch {
+	case errors.Is(runErr, process.ErrTimeout):
+		return result, fmt.Errorf("agent %q: %w (after %s)", g.name, ErrTimeout, timeout)
+	case errors.Is(runErr, process.ErrCancelled):
+		return result, fmt.Errorf("agent %q: %w", g.name, ErrCancelled)
+	case runErr != nil:
+		return result, fmt.Errorf("agent %q: %w", g.name, runErr)
 	}
 	if g.logger != nil {
 		g.logger.Info("agent executed",
 			"agent", g.name,
-			"exit_code", res.ExitCode,
-			"duration", res.Duration.String(),
-			"truncated", res.Truncated)
+			"exit_code", result.ExitCode,
+			"duration", result.Duration.String(),
+			"truncated", result.Truncated)
 	}
-	return res, nil
+	return result, nil
+}
+
+// notifyWriter copies a chunk to the bounded capture and forwards it to
+// the optional progress callback.
+type notifyWriter struct {
+	w      *process.CapWriter
+	stream Stream
+	fn     OutputFunc
+}
+
+func (w *notifyWriter) Write(p []byte) (int, error) {
+	n, err := w.w.Write(p)
+	if w.fn != nil && n > 0 {
+		chunk := append([]byte(nil), p[:n]...)
+		w.fn(w.stream, chunk)
+	}
+	return n, err
 }
 
 func resolveArgs(fixed []string, instruction string) ([]string, bool) {
@@ -211,37 +248,4 @@ func firstLine(s string) string {
 		s = s[:i]
 	}
 	return strings.TrimSpace(s)
-}
-
-// limitWriter captures a bounded amount of output and discards the rest,
-// reporting truncation instead of growing with the child process.
-type limitWriter struct {
-	mu        sync.Mutex
-	buf       strings.Builder
-	limit     int64
-	truncated bool
-}
-
-func newLimitWriter(limit int64) *limitWriter { return &limitWriter{limit: limit} }
-
-func (w *limitWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if remaining := w.limit - int64(w.buf.Len()); remaining > 0 {
-		if int64(len(p)) > remaining {
-			w.buf.Write(p[:remaining])
-			w.truncated = true
-			return len(p), nil
-		}
-		w.buf.Write(p)
-		return len(p), nil
-	}
-	w.truncated = true
-	return len(p), nil
-}
-
-func (w *limitWriter) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.String()
 }
