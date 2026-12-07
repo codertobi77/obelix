@@ -29,7 +29,7 @@ Workflow registry (builtin / user / project)
    │
    ▼
 Orchestration engine ◀──────────────▶ SQLite
-   │                                 (runs / snapshots / events)
+   │                                  (runs / snapshots / events)
    ▼
 External coding agent (one-shot process)
    │
