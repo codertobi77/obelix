@@ -24,7 +24,7 @@ is that approvals got stricter (see *Approvals*).
 
 | Source | Directory | Notes |
 |---|---|---|
-| `builtin` | embedded in the binary | ships the default `discovery-to-architecture` |
+| `builtin` | embedded in the binary | ships `discovery-to-architecture` and the nine-step `idea-to-delivery` |
 | `user` | `~/.obelix/workflows/*.yaml\|*.yml` | available to every project |
 | `project` | `<project>/.obelix/workflows/*.yaml\|*.yml` | found by walking up from the working directory to the nearest `.obelix`, never crossing the VCS root |
 
@@ -47,7 +47,7 @@ apiVersion: fbelix.dev/v1
 kind: Workflow
 
 metadata:
-  id: discovery              # ^[a-z][a-z0-9-]{1,62}$
+  id: discovery              # ^[a-z][a-z0-9_-]{1,62}$ (underscores since v0.6.3)
   name: Product Discovery
   version: 1.0.0             # X.Y.Z
   description: One-line human description.
@@ -63,6 +63,10 @@ spec:
     - id: discovery          # the FSM state; unique, not completed/suspended
       name: Discovery
       description: Optional step brief handed to the agent.
+      # v0.6.3 lifecycle metadata, all optional:
+      operation: development             # a closed engine operation
+      scope: [src, docs]                 # confine a captured change set
+      requiredCapabilities: [streaming]  # adapter capabilities required to route
       department: executive  # must be one of the six departments
       skill:
         name: office-hours
@@ -90,8 +94,19 @@ spec:
 ### Rules the validator enforces
 
 - `apiVersion` is exactly `fbelix.dev/v1` and `kind` is exactly `Workflow`.
-- `metadata.id` matches `^[a-z][a-z0-9-]{1,62}$`; `metadata.version` is a
-  semantic `X.Y.Z`.
+- `metadata.id` matches `^[a-z][a-z0-9_-]{1,62}$`; `metadata.version` is a
+  semantic `X.Y.Z`. Step ids may use `_` since v0.6.3 so the canonical
+  lifecycle names (`quality_assurance`, `security_review`) round-trip; the
+  reserved ids and the hyphen-only rule for other names are unchanged.
+- `operation` is optional and must be one of `development`,
+  `quality_assurance`, `security_review`, `delivery`, `retrospective`.
+  It selects deterministic engine behavior around the agent (see
+  *Lifecycle operations*); it never grants a capability.
+- `scope` is an optional list of project-relative paths. A captured change
+  that falls outside it fails the Development step.
+- `requiredCapabilities` is an optional, bounded list of adapter
+  capabilities. A routed agent that lacks one is an explicit error, never a
+  silent substitution.
 - A spec declares **either** `steps` or `compose`, never both, never neither.
 - Every step has a unique id, a name, a known department, a deliverable
   `kind`, `format: markdown`, and at least one exit criterion.
@@ -158,6 +173,31 @@ sections as `Contains`; the evidence model, not the definition, decides
 whether the file actually satisfies the check. The guarantee is structural:
 artifact row + readable file + exact headings. It is not a semantic review of
 the prose under each heading.
+
+## Lifecycle operations (v0.6.3)
+
+An optional `operation` binds a step to deterministic engine behavior that
+runs around the agent. The same definition still passes through the FSM,
+checks, approvals, evidence and verification; an operation only adds
+non-negotiable engine work. The closed set is:
+
+| Operation | Runs for | Engine behavior |
+|---|---|---|
+| `development` | Development | Prepares an isolated workspace, captures the change set, enforces `scope` and re-verifies the tree. |
+| `quality_assurance` | Quality Assurance / Security Review | Resolves the latest change set of the run, runs `verification.pre_agent` (build and tests) **before** the agent, and gives the agent the real changed-file context. |
+| `security_review` | Security Review | Same as Quality Assurance; the configured `verification.auto.security_review` suite adds secret and dependency checks. |
+| `delivery` | Delivery | Refuses to proceed unless QA and Security recorded a passing verification, then writes a deterministic `release-manifest` (JSON) and `release-notes` (Markdown). A human approval is still required; nothing is deployed automatically. |
+| `retrospective` | Retrospective | Builds a `retrospective-data` artifact from tasks, attempts, change sets, verifications and approvals and hands it to the agent as authoritative data, so no metric is invented. |
+
+The built-in `idea-to-delivery@1.0.0` wires all nine steps together:
+
+```
+discovery → specification → design → architecture → development →
+quality_assurance → security_review → delivery → retrospective
+```
+
+`discovery`, `specification`, `design` and `architecture` keep the v0.5.1
+deliverable/check behavior; the five later steps use the operations above.
 
 ## Composition
 

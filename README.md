@@ -332,6 +332,11 @@ See [Declarative workflows](docs/workflows.md#what-this-does-and-does-not-guaran
 | `obelix run show <run-id>` | Show state, tasks, artifacts, approvals, and evidence |
 | `obelix run list` / `obelix run cancel <run-id>` | List or cancel runs of the active project |
 | `obelix approvals list` / `show <id>` | Inspect approvals and their evidence |
+| `obelix changes list` / `show <id>` | Inspect the change sets captured in the development workspace |
+| `obelix changes verify <id>` / `export <id> --dir <dir>` | Re-verify or explicitly export a change set |
+| `obelix verify list` / `show <id>` / `checkers` | Inspect verification campaigns and the closed checker registry |
+| `obelix artifact list` / `show <id>` | Inspect artifacts with their format, provenance, and recorded integrity |
+| `obelix artifact verify` / `export --to <dir>` | Re-hash artifacts or export them with a manifest |
 | `obelix approvals approve\|reject <id>` | Record a human decision; rejection becomes revision feedback |
 | `obelix ui` | Open the optional terminal dashboard |
 | `obelix version` | Print the version, commit, and build date |
@@ -340,17 +345,34 @@ Most commands that produce structured data accept `--json`. Use `obelix <command
 
 ## Project status
 
-**v0.5.1 — Project Isolation & Execution Transparency** is the current release. It adds project-scoped run and approval access, category-specific approval gates, effective-gate visibility in workflow inspection, and a corrected build version. See the [release notes](https://github.com/codertobi77/obelix/releases/tag/v0.5.1) and [changelog](CHANGELOG.md).
+**v0.6.3 — Artifact System & Complete Lifecycle** is the current release on
+this branch. v0.6.0 added the provider-agnostic agent runtime, v0.6.1 the
+isolated development workspace and change tracking, v0.6.2 the controlled
+verification runtime, and v0.6.3 multi-format artifacts plus the executable
+nine-step `idea-to-delivery` lifecycle.
 
-The default built-in workflow covers Discovery → Specification → Design → Architecture, with a human approval at each step. The full nine-step lifecycle is modeled in the engine, and custom workflows can define other sequences within the documented limits. ΦBelix itself does not generate, build, or deploy code.
+The built-in `idea-to-delivery@1.0.0` workflow covers Discovery →
+Specification → Design → Architecture → Development → Quality Assurance →
+Security Review → Delivery → Retrospective. Development runs in an isolated
+Git worktree or a bounded copy; QA and Security inspect the captured change
+set and run configured build/test checks before reporting; Delivery writes a
+deterministic release manifest and notes behind a human approval and never
+deploys automatically; the retrospective is generated from the run's real
+records. The four-step `discovery-to-architecture` built-in remains the
+default and is unchanged.
 
-Known limitations, current as of v0.5.1:
+Known limitations, current as of v0.6.3:
 
-- No agent sandbox, no OS-level multi-tenant isolation, and no semantic verification of deliverables.
-- No parallel or multi-agent execution.
-- No automatic code generation, deployment, publishing, or workflow marketplace.
+- The workspace and agent are **not** a security sandbox: the agent keeps the
+  operating-system permissions of the ΦBelix process.
+- Verification is structural and command-based, not a semantic review of the
+  prose or the design. Only declared, closed checks run.
+- No parallel or multi-agent execution; steps remain strictly sequential.
+- No automatic deployment, publishing, or workflow marketplace.
+- Delivery writes a release manifest; it does not build or ship a release.
 - Execution requires a Unix-like OS; run locking is unavailable elsewhere.
-- No graceful in-process Ctrl-C shutdown during a step; interruption recovery is supported instead.
+- No graceful in-process Ctrl-C shutdown during a step; interruption recovery
+  is supported instead.
 
 No roadmap or future release dates are published in this repository. Planned or experimental work is not part of the released surface until it appears in a release.
 
