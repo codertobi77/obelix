@@ -321,6 +321,46 @@ var migrations = []migration{
 			`CREATE INDEX idx_checkerresults_verification ON checker_results(verification_id)`,
 		},
 	},
+	{
+		// Version 9 generalizes artifacts: provenanced, multi-format,
+		// integrity-checkable, with a manifest for multi-file artifacts.
+		// Historical rows keep their defaults (markdown, unvalidated).
+		Version: 9,
+		Stmts: []string{
+			`ALTER TABLE artifacts ADD COLUMN step TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE artifacts ADD COLUMN attempt_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE artifacts ADD COLUMN change_set_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE artifacts ADD COLUMN format TEXT NOT NULL DEFAULT 'markdown'`,
+			`ALTER TABLE artifacts ADD COLUMN mime TEXT NOT NULL DEFAULT 'text/markdown'`,
+			`ALTER TABLE artifacts ADD COLUMN provenance TEXT NOT NULL DEFAULT '{}'`,
+			`ALTER TABLE artifacts ADD COLUMN validation TEXT NOT NULL DEFAULT 'unvalidated'`,
+			`CREATE INDEX idx_artifacts_run ON artifacts(run_id)`,
+			`CREATE INDEX idx_artifacts_kind ON artifacts(project_id, kind)`,
+			`CREATE TABLE artifact_manifests (
+				id         TEXT PRIMARY KEY,
+				project_id TEXT NOT NULL,
+				run_id     TEXT NOT NULL DEFAULT '',
+				name       TEXT NOT NULL,
+				path       TEXT NOT NULL,
+				sha256     TEXT NOT NULL,
+				file_count INTEGER NOT NULL DEFAULT 0,
+				size_bytes INTEGER NOT NULL DEFAULT 0,
+				created_at TEXT NOT NULL
+			)`,
+			`CREATE INDEX idx_manifests_project ON artifact_manifests(project_id)`,
+			`CREATE INDEX idx_manifests_run ON artifact_manifests(run_id)`,
+			`CREATE TABLE artifact_manifest_files (
+				id          TEXT PRIMARY KEY,
+				manifest_id TEXT NOT NULL REFERENCES artifact_manifests(id) ON DELETE CASCADE,
+				path        TEXT NOT NULL,
+				sha256      TEXT NOT NULL,
+				size_bytes  INTEGER NOT NULL DEFAULT 0,
+				format      TEXT NOT NULL DEFAULT '',
+				mime        TEXT NOT NULL DEFAULT ''
+			)`,
+			`CREATE INDEX idx_manifestfiles_manifest ON artifact_manifest_files(manifest_id)`,
+		},
+	},
 }
 
 // Migrate applies all pending migrations in order, each inside a

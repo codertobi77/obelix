@@ -1,0 +1,311 @@
+apiVersion: fbelix.dev/v1
+kind: Workflow
+
+metadata:
+  id: idea-to-delivery
+  name: Idea to Delivery
+  version: 1.0.0
+  description: >
+    The complete ΦBelix software lifecycle: discover and validate an idea,
+    specify it, design it, architect it, develop it in an isolated
+    workspace, verify it, review its security, prepare its delivery and
+    record a retrospective. Nine steps, five human approvals, no automatic
+    deployment.
+  author: fbelix
+
+spec:
+  inputs:
+    - name: goal
+      type: string
+      required: true
+
+  steps:
+    - id: discovery
+      name: Discovery
+      department: executive
+
+      skill:
+        name: office-hours
+
+      deliverable:
+        kind: brief
+        format: markdown
+
+      approval:
+        required: true
+
+      upstream: []
+
+      exitCriteria:
+        - opportunity brief captured
+        - idea challenged and validated
+
+      checks:
+        - type: markdown_sections
+          criterion: opportunity brief captured
+          required:
+            - Opportunity brief
+            - Objectives
+
+    - id: specification
+      name: Specification
+      department: product
+
+      dependsOn:
+        - discovery
+
+      skill:
+        name: spec
+
+      deliverable:
+        kind: specification
+        format: markdown
+
+      approval:
+        required: true
+
+      upstream: []
+
+      exitCriteria:
+        - specification written
+        - acceptance criteria agreed
+
+      checks:
+        - type: markdown_sections
+          criterion: specification written
+          required:
+            - Specification
+
+    - id: design
+      name: Design
+      department: design
+
+      dependsOn:
+        - specification
+
+      skill:
+        name: design-consultation
+
+      deliverable:
+        kind: design-direction
+        format: markdown
+
+      approval:
+        required: true
+
+      upstream:
+        - brief
+        - specification
+
+      exitCriteria:
+        - design direction documented
+        - ux direction agreed
+
+      checks:
+        - type: markdown_sections
+          criterion: design direction documented
+          required:
+            - UX Objectives
+            - User Journeys
+            - Information Architecture
+            - Screens and Interfaces
+            - Accessibility and Responsive Design
+
+    - id: architecture
+      name: Architecture
+      department: engineering
+
+      dependsOn:
+        - design
+
+      skill:
+        name: plan-eng-review
+
+      deliverable:
+        kind: architecture
+        format: markdown
+
+      approval:
+        required: true
+
+      upstream:
+        - brief
+        - specification
+        - design-direction
+
+      exitCriteria:
+        - architecture documented
+        - architecture validated
+
+      checks:
+        - type: markdown_sections
+          criterion: architecture documented
+          required:
+            - System Overview
+            - Logical Architecture
+            - Data Model
+            - Technology Choices
+            - Testing Strategy
+
+    - id: development
+      name: Development
+      department: engineering
+
+      dependsOn:
+        - architecture
+
+      operation: development
+
+      skill:
+        name: plan-eng-review
+        required: false
+
+      deliverable:
+        kind: implementation
+        format: markdown
+
+      upstream:
+        - architecture
+        - specification
+        - design-direction
+
+      exitCriteria:
+        - implementation produced
+        - planned work merged
+        - tests pass
+
+      checks:
+        - type: artifact_exists
+          criterion: implementation produced
+
+    - id: quality_assurance
+      name: Quality Assurance
+      department: quality
+
+      dependsOn:
+        - development
+
+      operation: quality_assurance
+
+      skill:
+        name: qa
+
+      deliverable:
+        kind: qa-report
+        format: markdown
+
+      upstream:
+        - implementation
+        - architecture
+        - specification
+
+      exitCriteria:
+        - qa report produced
+        - known issues triaged
+
+      checks:
+        - type: markdown_sections
+          criterion: qa report produced
+          required:
+            - QA Summary
+            - Test Results
+            - Known Issues
+
+    - id: security_review
+      name: Security Review
+      department: quality
+
+      dependsOn:
+        - quality_assurance
+
+      operation: security_review
+
+      skill:
+        name: cso
+
+      deliverable:
+        kind: security-review
+        format: markdown
+
+      upstream:
+        - implementation
+        - architecture
+
+      exitCriteria:
+        - security review passed
+
+      checks:
+        - type: markdown_sections
+          criterion: security review passed
+          required:
+            - Security Summary
+            - Findings
+            - Mitigations
+
+    - id: delivery
+      name: Delivery
+      department: operations
+
+      dependsOn:
+        - security_review
+
+      operation: delivery
+
+      skill:
+        name: ship
+
+      deliverable:
+        kind: release
+        format: markdown
+
+      approval:
+        required: true
+        category: deployment
+
+      upstream:
+        - qa-report
+        - security-review
+        - implementation
+
+      exitCriteria:
+        - release prepared
+        - deployment approved
+
+      checks:
+        - type: markdown_sections
+          criterion: release prepared
+          required:
+            - Release Summary
+            - Deployment Instructions
+            - Rollback Plan
+
+    - id: retrospective
+      name: Retrospective
+      department: operations
+
+      dependsOn:
+        - delivery
+
+      operation: retrospective
+
+      skill:
+        name: retro
+
+      deliverable:
+        kind: retrospective
+        format: markdown
+
+      upstream:
+        - release
+        - qa-report
+
+      exitCriteria:
+        - retrospective recorded
+
+      checks:
+        - type: markdown_sections
+          criterion: retrospective recorded
+          required:
+            - What Went Well
+            - What Did Not
+            - Actions

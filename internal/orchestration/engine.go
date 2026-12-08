@@ -608,6 +608,9 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 	}
 	taskAgentID := ""
 	if route != nil {
+		if err := checkCapabilities(step, &agentRoute{AgentID: route.AgentID, Capabilities: route.Capabilities}); err != nil {
+			return nil, err
+		}
 		taskAgentID = route.AgentID
 	} else if ag, ok := e.deps.Agent(); ok {
 		taskAgentID = ag.Name()
@@ -682,6 +685,14 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		return e.failAttemptReason(proj, run, task, err.Error(), nil)
 	}
 
+	// Pre-agent checks run before the agent call: a broken build or a
+	// failing test suite prevents Quality Assurance from writing a report
+	// about code that does not work. They are recorded as their own
+	// verification campaign.
+	if err := e.runPreAgentChecks(proj, run, task, step); err != nil {
+		return e.failAttemptReason(proj, run, task, err.Error(), nil)
+	}
+
 	// The Development step runs in an isolated working tree: a clean Git
 	// project in a detached worktree, a non-Git project in a bounded copy.
 	// The user's repository is never modified by the agent and the
@@ -700,6 +711,14 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		workingDir = ws.Path
 	}
 
+	// Lifecycle operations that need deterministic engine data (the real
+	// retrospective records, the change set inspected by QA/Security) render
+	// it before the agent is asked for its report.
+	operationData, err := e.operationContext(proj, run, task, step)
+	if err != nil {
+		return e.failAttemptReason(proj, run, task, err.Error(), nil)
+	}
+
 	mission := BuildContext(ContextInput{
 		Project:       proj,
 		RunID:         run.ID,
@@ -715,6 +734,7 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		UpstreamNotes: upstreamNotes,
 		Progress:      e.progressLines(proj, run.ID),
 		Workspace:     workspaceNote(ws),
+		OperationData: operationData,
 	})
 
 	res, execErr := e.runAgent(agentRunInput{
@@ -744,11 +764,37 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		}
 	}
 
+	// A declared scope makes the change set a policy decision: a change
+	// outside it fails the step before any evidence is recorded.
+	if err := e.checkScope(step, change); err != nil {
+		return e.failAttempt(proj, run, task, res, err)
+	}
+
 	// The agent's output is untrusted data: it is stored verbatim as the
 	// step artifact and later verified by checks and humans — never
 	// executed, never trusted as a completion statement.
 	if step.Deliverable != "" {
-		if _, err := e.deps.Artifacts.Save(proj, step.Deliverable, string(step.State), res.Stdout, run.ID); err != nil {
+		opts := artifact.Options{
+			Kind: step.Deliverable, SubDir: string(step.State), Content: res.Stdout, RunID: run.ID,
+			Format: artifact.Markdown,
+			Provenance: artifact.Provenance{
+				Producer: "agent:" + taskAgentID, AgentID: taskAgentID,
+				Step: string(step.State), TaskID: task.ID, AttemptID: attemptID,
+				Source: "agent-stdout",
+			},
+		}
+		if change != nil {
+			opts.Provenance.ChangeSetID = change.ID
+		}
+		if _, err := e.deps.Artifacts.SaveWith(proj, opts); err != nil {
+			return e.failAttempt(proj, run, task, res, err)
+		}
+	}
+	// Delivery builds its deterministic manifest and notes, and refuses to
+	// proceed unless Quality Assurance and Security Review passed. No
+	// deployment is ever automatic.
+	if step.Operation == workflow.OperationDelivery {
+		if err := e.prepareDelivery(proj, run, task, step); err != nil {
 			return e.failAttempt(proj, run, task, res, err)
 		}
 	}

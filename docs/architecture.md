@@ -308,6 +308,57 @@ attempt and the transition it would authorize. See ADR-0012.
   treated as intrinsically safe; it inherits the operating-system
   permissions of the ΦBelix process.
 
+## Artifact system and complete lifecycle (v0.6.3)
+
+v0.6.3 turns the artifacts into a first-class delivery surface and makes the
+nine-step lifecycle executable end to end. See ADR-0013 and ADR-0014.
+
+- **Formats and provenance**: `artifact.SaveWith` records a format
+  (`markdown`, `json`, `text`, `diff`, `binary`), its MIME type, the
+  producing run, step, task and attempt, the bound change set, the
+  verification id and a JSON provenance object. The historical
+  `artifact.Save` keeps writing `.md` with the exact v0.5.1 behavior.
+- **Integrity**: `Verify` recomputes size and SHA-256, refuses a path
+  escaping the project, a symlink and a modified file. The outcome is
+  recorded as `unvalidated`, `valid` or `invalid`; verification never
+  silently promotes an artifact.
+- **Manifests**: a multi-file artifact is a directory plus a `manifest.json`
+  (relative paths, sizes, formats, MIME, SHA-256). Symlinks and special
+  files are refused; file count and total size are bounded; files are
+  hashed by streaming, never loaded whole.
+- **Export**: explicit only. `artifact export --to <dir>` integrity-checks
+  every source, copies it under `files/`, never overwrites an existing
+  destination and writes an `export` manifest. The project is only read.
+- **Persistence (schema v9)**: artifact columns for step, attempt, change
+  set, format, MIME, provenance and validation; `artifact_manifests` and
+  `artifact_manifest_files`. Historical rows default to Markdown and
+  `unvalidated`.
+- **Nine-step workflow**: the built-in `idea-to-delivery@1.0.0` runs
+  discovery, specification, design, architecture, development, quality
+  assurance, security review, delivery and retrospective. The historical
+  `discovery-to-architecture@1.0.0` remains available and unchanged.
+- **Operations** (`operation`): a closed set the engine executes around the
+  agent. `development` prepares the workspace, captures the change set and
+  enforces the optional path `scope` (an out-of-scope change fails the
+  step). `quality_assurance` and `security_review` resolve the latest
+  change set of the run, run the `verification.pre_agent` suite (build and
+  tests) before the agent is asked for a report, and give the agent the
+  real changed-file data. `delivery` refuses to proceed unless QA and
+  Security have a passing verification, then writes a deterministic
+  `release-manifest` (JSON) and `release-notes` (Markdown); deployment is
+  never automatic. `retrospective` writes a deterministic
+  `retrospective-data` JSON artifact from tasks, attempts, change sets,
+  verifications and approvals, and gives it to the agent as authoritative
+  data so no metric is invented.
+- **Required capabilities**: a step can declare adapter capabilities; a
+  routed agent that lacks one is an explicit error, never a substitution.
+- **Commands**: `obelix artifact list|show|verify|export`, all
+  project-scoped. `show --content` reads at most 1 MiB and refuses a
+  symlink or non-regular file.
+- **Backward compatibility**: schema v9 is additive, old artifacts keep
+  working, and runs without a workspace manager, verifier or the new
+  operations follow the v0.5.1 path unchanged.
+
 ## Orchestration engine
 
 `internal/orchestration` turns a terminal command into a persisted execution:

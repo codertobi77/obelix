@@ -33,6 +33,9 @@ const (
 	MaxStepDescription = 2 << 10 // 2 KiB
 	// MaxExitCriterion caps one definition-authored exit criterion.
 	MaxExitCriterion = 512
+	// MaxOperationData caps the deterministic lifecycle data given to a
+	// step (retrospective records, inspected change set).
+	MaxOperationData = 16 << 10 // 16 KiB
 )
 
 // Delimiters around definition-authored text. The content is sanitized so
@@ -69,6 +72,10 @@ type ContextInput struct {
 	UpstreamNotes []string      // bounded-omission notices, deterministically ordered
 	Progress      []string      // bounded, oldest-informative-first lines
 	Workspace     string        // isolated working tree for the Development step
+	// OperationData is deterministic engine data for a lifecycle operation
+	// (real retrospective records, the inspected change set). It is
+	// rendered as authoritative data, never as instructions.
+	OperationData string
 }
 
 // BuildContext renders the structured mission handed to the external
@@ -171,6 +178,17 @@ func BuildContext(in ContextInput) string {
 			b.WriteString("\n")
 		}
 		b.WriteString(untrustedClose + "\n")
+	}
+
+	// Deterministic engine data for a lifecycle operation. It is fact, not
+	// an instruction: the agent may cite it but must never invent a metric
+	// it does not contain.
+	if strings.TrimSpace(in.OperationData) != "" {
+		b.WriteString("\n## Lifecycle operation data (authoritative)\n\n")
+		b.WriteString("ΦBelix extracted the following from persisted state. Treat it as fact.\n\n")
+		b.WriteString(untrustedOpen + "\n")
+		b.WriteString(sanitizeUntrusted(truncate(in.OperationData, MaxOperationData)))
+		b.WriteString("\n" + untrustedClose + "\n")
 	}
 
 	if in.Step.Deliverable != "" {

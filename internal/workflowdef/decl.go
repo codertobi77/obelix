@@ -35,6 +35,10 @@ const (
 	MaxCompose = 8
 	// MaxComposeDepth bounds recursive composition resolution.
 	MaxComposeDepth = 4
+	// MaxScopeLength caps one scope path prefix.
+	MaxScopeLength = 200
+	// MaxCapabilities caps the required adapter capabilities per step.
+	MaxCapabilities = 8
 )
 
 // Accepted declaration values.
@@ -54,7 +58,7 @@ const (
 )
 
 var (
-	idPattern        = regexp.MustCompile(`^[a-z][a-z0-9-]{1,62}$`)
+	idPattern        = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,62}$`)
 	semverPattern    = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 	namespacePattern = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 )
@@ -159,6 +163,14 @@ type Step struct {
 	ExitCriteria []string    `yaml:"exitCriteria" json:"exit_criteria"`
 	Checks       []CheckDecl `yaml:"checks"       json:"checks,omitempty"`
 	Context      []string    `yaml:"context"      json:"context,omitempty"`
+	// Operation selects an engine-executed lifecycle operation. An unknown
+	// operation is refused: a workflow cannot invent engine behavior.
+	Operation string `yaml:"operation" json:"operation,omitempty"`
+	// Scope lists path prefixes a Development change set may touch.
+	Scope []string `yaml:"scope" json:"scope,omitempty"`
+	// RequiredCapabilities lists adapter features the routed agent must
+	// expose (for example "streaming" or "progress").
+	RequiredCapabilities []string `yaml:"requiredCapabilities" json:"required_capabilities,omitempty"`
 }
 
 // Resolver resolves a referenced workflow ID and optional pinned version.
@@ -176,6 +188,27 @@ func (d *Decl) RequiresGoal() bool {
 }
 
 // Summary renders a short human description for listings.
+// ValidOperations lists the engine-executed lifecycle operations a
+// declaration may select.
+func ValidOperations() []string {
+	return []string{
+		workflow.OperationDevelopment,
+		workflow.OperationQualityAssurance,
+		workflow.OperationSecurityReview,
+		workflow.OperationDelivery,
+		workflow.OperationRetrospective,
+	}
+}
+
+func knownOperation(name string) bool {
+	for _, op := range ValidOperations() {
+		if op == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Decl) Summary() string {
 	if d.Metadata.Description != "" {
 		return d.Metadata.Description
@@ -394,20 +427,23 @@ func compileStep(s Step) workflow.Step {
 		skillName = s.Skill.Name
 	}
 	return workflow.Step{
-		State:            workflow.State(s.ID),
-		Name:             s.Name,
-		Description:      s.Description,
-		Department:       s.Department,
-		Skill:            skillName,
-		SkillOptional:    s.Skill != nil && !skillRequired(s.Skill),
-		Deliverable:      s.Deliverable.Kind,
-		RequireApproval:  s.Approval.Required,
-		ApprovalCategory: s.Approval.Category,
-		DependsOn:        append([]string(nil), s.DependsOn...),
-		ExitCriteria:     append([]string(nil), s.ExitCriteria...),
-		Checks:           checks,
-		Upstream:         append([]string(nil), s.Upstream...),
-		Context:          append([]string(nil), s.Context...),
+		State:                workflow.State(s.ID),
+		Name:                 s.Name,
+		Description:          s.Description,
+		Department:           s.Department,
+		Skill:                skillName,
+		SkillOptional:        s.Skill != nil && !skillRequired(s.Skill),
+		Deliverable:          s.Deliverable.Kind,
+		RequireApproval:      s.Approval.Required,
+		ApprovalCategory:     s.Approval.Category,
+		DependsOn:            append([]string(nil), s.DependsOn...),
+		ExitCriteria:         append([]string(nil), s.ExitCriteria...),
+		Checks:               checks,
+		Upstream:             append([]string(nil), s.Upstream...),
+		Context:              append([]string(nil), s.Context...),
+		Operation:            s.Operation,
+		Scope:                append([]string(nil), s.Scope...),
+		RequiredCapabilities: append([]string(nil), s.RequiredCapabilities...),
 	}
 }
 

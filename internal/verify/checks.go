@@ -12,11 +12,18 @@ import (
 // Every automatic check is required. A check that cannot run is recorded as
 // skipped or blocked and therefore never counts as a pass.
 func ChecksForStep(cfg *config.Config, reg *Registry, projectRoot, step string) []Check {
-	if cfg == nil || reg == nil || !cfg.Verification.Enabled {
+	if cfg == nil || !cfg.Verification.Enabled {
 		return nil
 	}
-	names := cfg.Verification.Auto[step]
-	if len(names) == 0 {
+	return Checks(cfg, reg, projectRoot, cfg.Verification.Auto[step])
+}
+
+// Checks resolves a list of names into checks: a built-in type or an
+// available named command. An unavailable command is dropped (a preset
+// whose toolchain is absent); a name that is neither is kept as a command
+// so the check is blocked and reported instead of silently passing.
+func Checks(cfg *config.Config, reg *Registry, projectRoot string, names []string) []Check {
+	if cfg == nil || reg == nil || len(names) == 0 {
 		return nil
 	}
 	checks := make([]Check, 0, len(names))
@@ -30,7 +37,9 @@ func ChecksForStep(cfg *config.Config, reg *Registry, projectRoot, step string) 
 		// declared command is always in the effective set, so a typo is
 		// caught by configuration validation instead.
 		if _, ok := cfg.VerificationCommand(projectRoot, name); !ok {
-			continue
+			if isPreset(name) {
+				continue
+			}
 		}
 		checks = append(checks, Check{
 			ID: name, Type: "command", Required: true,
@@ -38,4 +47,14 @@ func ChecksForStep(cfg *config.Config, reg *Registry, projectRoot, step string) 
 		})
 	}
 	return checks
+}
+
+// isPreset reports whether a command name is one of the built-in Go
+// presets, which only exist when the project has a go.mod.
+func isPreset(name string) bool {
+	switch name {
+	case "go-build", "go-test", "go-vet":
+		return true
+	}
+	return false
 }

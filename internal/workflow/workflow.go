@@ -91,7 +91,29 @@ type Step struct {
 	Upstream []string `json:"upstream,omitempty"`
 	// Context adds workflow-authored plain text to the mission context.
 	Context []string `json:"context,omitempty"`
+	// Operation names the lifecycle operation the engine executes for this
+	// step (development, quality_assurance, security_review, delivery,
+	// retrospective). Empty means "no special operation": the engine runs
+	// the agent and the configured checks only.
+	Operation string `json:"operation,omitempty"`
+	// Scope lists path prefixes a Development change set may touch. A
+	// change outside the declared scope is a blocking finding. Empty means
+	// the whole project.
+	Scope []string `json:"scope,omitempty"`
+	// RequiredCapabilities are the adapter features the routed agent must
+	// expose. An agent that cannot satisfy them is an explicit error.
+	RequiredCapabilities []string `json:"required_capabilities,omitempty"`
 }
+
+// Lifecycle operations executed by the engine in addition to the generic
+// agent execution and verification.
+const (
+	OperationDevelopment      = "development"
+	OperationQualityAssurance = "quality_assurance"
+	OperationSecurityReview   = "security_review"
+	OperationDelivery         = "delivery"
+	OperationRetrospective    = "retrospective"
+)
 
 // Definition describes the workflow: its ordered steps.
 type Definition struct {
@@ -191,36 +213,76 @@ func Standard() Definition {
 			{
 				State:        StateDevelopment,
 				Department:   "engineering",
-				ExitCriteria: []string{"planned work merged", "tests pass"},
+				Deliverable:  "implementation",
+				Operation:    OperationDevelopment,
+				ExitCriteria: []string{"implementation produced", "planned work merged", "tests pass"},
+				Checks: []Check{{
+					Criterion: "implementation produced",
+					Kind:      CheckArtifactExists,
+					Artifact:  "implementation",
+				}},
+				Upstream: []string{"architecture", "specification", "design-direction"},
 			},
 			{
 				State:        StateQualityAssurance,
 				Department:   "quality",
 				Skill:        "qa",
 				Deliverable:  "qa-report",
+				Operation:    OperationQualityAssurance,
 				ExitCriteria: []string{"qa report produced", "known issues triaged"},
+				Checks: []Check{{
+					Criterion: "qa report produced",
+					Kind:      CheckArtifactExists,
+					Artifact:  "qa-report",
+					Contains:  []string{"## QA Summary", "## Test Results", "## Known Issues"},
+				}},
+				Upstream: []string{"implementation", "architecture", "specification"},
 			},
 			{
 				State:        StateSecurityReview,
 				Department:   "quality",
 				Skill:        "cso",
 				Deliverable:  "security-review",
+				Operation:    OperationSecurityReview,
 				ExitCriteria: []string{"security review passed"},
+				Checks: []Check{{
+					Criterion: "security review passed",
+					Kind:      CheckArtifactExists,
+					Artifact:  "security-review",
+					Contains:  []string{"## Security Summary", "## Findings", "## Mitigations"},
+				}},
+				Upstream: []string{"implementation", "architecture"},
 			},
 			{
 				State:           StateDelivery,
 				Department:      "operations",
 				Skill:           "ship",
 				Deliverable:     "release",
+				Operation:       OperationDelivery,
 				RequireApproval: true,
 				ExitCriteria:    []string{"release prepared", "deployment approved"},
+				Checks: []Check{{
+					Criterion: "release prepared",
+					Kind:      CheckArtifactExists,
+					Artifact:  "release",
+					Contains:  []string{"## Release Summary", "## Deployment Instructions", "## Rollback Plan"},
+				}},
+				Upstream: []string{"qa-report", "security-review", "implementation"},
 			},
 			{
 				State:        StateRetrospective,
 				Department:   "operations",
 				Skill:        "retro",
 				Deliverable:  "retrospective",
+				Operation:    OperationRetrospective,
 				ExitCriteria: []string{"retrospective recorded"},
+				Checks: []Check{{
+					Criterion: "retrospective recorded",
+					Kind:      CheckArtifactExists,
+					Artifact:  "retrospective",
+					Contains:  []string{"## What Went Well", "## What Did Not", "## Actions"},
+				}},
+				Upstream: []string{"release", "qa-report"},
 			},
 		},
 	}

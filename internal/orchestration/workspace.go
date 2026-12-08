@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/obelix-agency/obelix/internal/artifact"
 	"github.com/obelix-agency/obelix/internal/core"
 	"github.com/obelix-agency/obelix/internal/storage"
 	"github.com/obelix-agency/obelix/internal/workflow"
@@ -119,7 +120,14 @@ func (e *Engine) captureChangeSet(proj *storage.Project, run *storage.WorkflowRu
 	}
 	if e.deps.Artifacts != nil {
 		summary := cs.SummaryMarkdown(proj.ID, run.ID, string(step.State))
-		if _, err := e.deps.Artifacts.Save(proj, "change-set", string(step.State), summary, run.ID); err != nil {
+		if _, err := e.deps.Artifacts.SaveWith(proj, artifact.Options{
+			Kind: "change-set", SubDir: string(step.State), Content: summary, RunID: run.ID,
+			Format: artifact.Markdown,
+			Provenance: artifact.Provenance{
+				Producer: "obelix", Step: string(step.State), TaskID: task.ID,
+				AttemptID: attemptID(task), ChangeSetID: changeSetID, Source: "engine",
+			},
+		}); err != nil {
 			return nil, fmt.Errorf("save change set artifact: %w", err)
 		}
 	}

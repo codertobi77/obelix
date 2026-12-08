@@ -1,6 +1,6 @@
 app:
   name: ΦBelix
-  version: 0.6.2
+  version: 0.6.3
 
 workspace:
   path: ~/.obelix
@@ -59,8 +59,12 @@ verification:
   auto:
     development: [integrity, secrets, go-build]
     quality_assurance: [integrity, secrets, go-test]
-    security_review: [secrets]
+    security_review: [secrets, dependencies]
     delivery: [delivery]
+  # Checks run before the agent is asked for a report. Quality Assurance
+  # proves that the candidate change set still builds and passes its tests.
+  pre_agent:
+    quality_assurance: [go-build, go-test]
   # Named commands are the only way to spawn a process. No shell is ever
   # used: executable plus separate arguments, filtered environment, bounded
   # timeout and output.

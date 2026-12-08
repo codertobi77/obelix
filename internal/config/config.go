@@ -117,7 +117,10 @@ type Verification struct {
 	Presets bool `yaml:"presets" json:"presets"`
 	// Auto maps a workflow step to the checker/command names run after a
 	// successful attempt and before the step may advance.
-	Auto     map[string][]string   `yaml:"auto"     json:"auto"`
+	Auto map[string][]string `yaml:"auto" json:"auto"`
+	// PreAgent maps a step to the checks run before the agent is asked for
+	// a report (for example build and tests before Quality Assurance).
+	PreAgent map[string][]string   `yaml:"pre_agent" json:"pre_agent"`
 	Commands []VerificationCommand `yaml:"commands" json:"commands"`
 }
 
@@ -137,7 +140,7 @@ type VerificationCommand struct {
 // configs/default.yaml, which is the file written by `obelix init`.
 func Default() *Config {
 	return &Config{
-		App:       App{Name: "ΦBelix", Version: "0.6.2"},
+		App:       App{Name: "ΦBelix", Version: "0.6.3"},
 		Workspace: Workspace{Path: "~/.obelix"},
 		Agent:     Agent{Provider: "generic", Timeout: 1800},
 		Gstack:    Gstack{Enabled: true, AutoDiscover: true},
@@ -148,10 +151,11 @@ func Default() *Config {
 			RequireApprovalFor: []string{"architecture", "scope_changes", "deployment", "publishing", "destructive_operations"},
 		},
 		Verification: Verification{
-			Enabled: true,
-			Timeout: 300,
-			Presets: true,
-			Auto:    defaultAutoChecks(),
+			Enabled:  true,
+			Timeout:  300,
+			Presets:  true,
+			Auto:     defaultAutoChecks(),
+			PreAgent: defaultPreAgentChecks(),
 		},
 		UI: UI{Mode: "auto", Theme: "dark"},
 	}

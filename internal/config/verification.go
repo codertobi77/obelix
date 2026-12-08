@@ -24,8 +24,16 @@ func defaultAutoChecks() map[string][]string {
 	return map[string][]string{
 		"development":       {"integrity", "secrets", "go-build"},
 		"quality_assurance": {"integrity", "secrets", "go-test"},
-		"security_review":   {"secrets"},
+		"security_review":   {"secrets", "dependencies"},
 		"delivery":          {"delivery"},
+	}
+}
+
+// defaultPreAgentChecks runs before the agent at the steps where a report
+// would otherwise be requested before the code was proven to build.
+func defaultPreAgentChecks() map[string][]string {
+	return map[string][]string{
+		"quality_assurance": {"go-build", "go-test"},
 	}
 }
 
@@ -121,14 +129,19 @@ func (c *Config) validateVerification(errs *[]string) {
 	for _, cmd := range c.VerificationCommands("") {
 		known[cmd.Name] = true
 	}
-	for step, checks := range c.Verification.Auto {
-		if strings.TrimSpace(step) == "" {
-			*errs = append(*errs, "verification.auto: an empty step name is not allowed")
-			continue
-		}
-		for _, name := range checks {
-			if !known[name] {
-				*errs = append(*errs, fmt.Sprintf("verification.auto[%s]: unknown checker or command %q", step, name))
+	for _, suite := range []struct {
+		label string
+		m     map[string][]string
+	}{{"verification.auto", c.Verification.Auto}, {"verification.pre_agent", c.Verification.PreAgent}} {
+		for step, checks := range suite.m {
+			if strings.TrimSpace(step) == "" {
+				*errs = append(*errs, suite.label+": an empty step name is not allowed")
+				continue
+			}
+			for _, name := range checks {
+				if !known[name] {
+					*errs = append(*errs, fmt.Sprintf("%s[%s]: unknown checker or command %q", suite.label, step, name))
+				}
 			}
 		}
 	}

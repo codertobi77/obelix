@@ -874,8 +874,9 @@ func TestWorldWritableDefinitionRefused(t *testing.T) {
 		t.Skipf("cannot change file mode: %v", err)
 	}
 	entries := NewRegistry("", dir).Discover()
-	if len(entries) != 2 { // the embedded built-ins plus the one project file
-		t.Fatalf("entries = %d, want 2", len(entries))
+	want := len(NewRegistry("", "").Discover()) + 1 // the embedded built-ins plus the one project file
+	if len(entries) != want {
+		t.Fatalf("entries = %d, want %d", len(entries), want)
 	}
 	var loose *Entry
 	for i := range entries {

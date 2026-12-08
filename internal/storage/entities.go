@@ -251,15 +251,47 @@ type Approval struct {
 // Artifact references a file produced during a workflow. The file content
 // lives on disk inside the project; only metadata is stored here.
 type Artifact struct {
+	ID          string `json:"id"`
+	ProjectID   string `json:"project_id"`
+	RunID       string `json:"run_id"`
+	TaskID      string `json:"task_id"`
+	Step        string `json:"step,omitempty"`
+	AttemptID   string `json:"attempt_id,omitempty"`
+	ChangeSetID string `json:"change_set_id,omitempty"`
+	Kind        string `json:"kind"`
+	Path        string `json:"path"` // path relative to the project root
+	SHA256      string `json:"sha256"`
+	SizeBytes   int64  `json:"size_bytes"`
+	Format      string `json:"format,omitempty"`
+	MIME        string `json:"mime,omitempty"`
+	Provenance  string `json:"provenance,omitempty"` // JSON object
+	Validation  string `json:"validation,omitempty"`
+	CreatedAt   string `json:"created_at"`
+}
+
+// ArtifactManifest describes a multi-file artifact: a directory whose
+// files are listed with their hashes, formats and sizes.
+type ArtifactManifest struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"project_id"`
 	RunID     string `json:"run_id"`
-	TaskID    string `json:"task_id"`
-	Kind      string `json:"kind"`
+	Name      string `json:"name"`
 	Path      string `json:"path"` // path relative to the project root
 	SHA256    string `json:"sha256"`
+	FileCount int    `json:"file_count"`
 	SizeBytes int64  `json:"size_bytes"`
 	CreatedAt string `json:"created_at"`
+}
+
+// ArtifactManifestFile is one file of a manifest.
+type ArtifactManifestFile struct {
+	ID         string `json:"id"`
+	ManifestID string `json:"manifest_id"`
+	Path       string `json:"path"` // relative to the manifest directory
+	SHA256     string `json:"sha256"`
+	SizeBytes  int64  `json:"size_bytes"`
+	Format     string `json:"format,omitempty"`
+	MIME       string `json:"mime,omitempty"`
 }
 
 // Event is an append-only record of a significant operation. The event log

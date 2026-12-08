@@ -4,6 +4,51 @@ All notable changes to ΦBelix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 semantic versioning.
 
+## 0.6.3 — Artifact System & Complete Lifecycle
+
+A project can now traverse the nine lifecycle steps and produce a
+verifiable, exportable delivery. Artifacts gain formats, provenance,
+manifests and integrity checks; Development → Retrospective gain real
+engine behavior.
+
+### Added
+
+- **Multi-format artifacts**: `artifact.SaveWith` records format, MIME,
+  run, step, task, attempt, change set, verification and JSON provenance.
+  `markdown`, `json`, `text`, `diff` and `binary` are supported; the
+  historical `Save` keeps its `.md` behavior.
+- **Integrity and manifests**: `Verify` recomputes size and SHA-256 and
+  refuses escaping paths and symlinks; a multi-file artifact is a directory
+  plus a bounded `manifest.json`; `Export` is explicit, never overwrites a
+  destination and writes an export manifest.
+- **Persistence (schema v9)**: artifact provenance/validation columns and
+  `artifact_manifests` / `artifact_manifest_files`. Historical rows default
+  to Markdown and `unvalidated`.
+- **Built-in `idea-to-delivery@1.0.0`**: the nine lifecycle steps with
+  deliverables, exit criteria, checks, approvals and operations. The
+  existing `discovery-to-architecture@1.0.0` is unchanged.
+- **Lifecycle operations**: `development` (workspace, change set, optional
+  path scope), `quality_assurance` and `security_review` (pre-agent build
+  and tests, real change-set context), `delivery` (prior-verification gate,
+  deterministic release manifest and notes, mandatory human approval, no
+  automatic deployment), `retrospective` (report generated from real
+  tasks, attempts, change sets, verifications and approvals).
+- **`verification.pre_agent`**: checks that run before the agent call, so
+  Quality Assurance is never asked to report on code that does not build.
+- **`obelix artifact list|show|verify|export`**: project-scoped inspection,
+  bounded content reads, recorded integrity status and explicit export.
+- **Step metadata**: `operation`, `scope` and `requiredCapabilities` in
+  declarations, with a closed operation set and project-confined scopes.
+- End-to-end tests with a fake agent through the artifact, operation and
+  delivery paths.
+
+### Changed
+
+- Step ids may contain underscores (`quality_assurance`,
+  `security_review`) so the declarative workflow can use the canonical
+  lifecycle state names. Existing hyphenated ids are unaffected.
+- Version bumped to `0.6.3`.
+
 ## 0.6.2 — Verification Runtime
 
 A workflow can no longer declare a step complete on the strength of an agent

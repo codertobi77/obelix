@@ -78,6 +78,7 @@ func New(a *app.App, out, errOut io.Writer) *cobra.Command {
 		newApprovalsCmd(a, out, errOut),
 		newChangesCmd(a, out, errOut),
 		newVerifyCmd(a, out, errOut),
+		newArtifactCmd(a, out),
 		newUICmd(a, out, errOut),
 	)
 	return root

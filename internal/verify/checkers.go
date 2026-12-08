@@ -478,7 +478,10 @@ func (dependenciesChecker) Check(_ context.Context, in Input, _ map[string]any) 
 		return Result{Status: Failed, Summary: "dependency manifests without a lockfile", Details: details}
 	}
 	if checked == 0 {
-		return Result{Status: Skipped, Summary: "no recognized dependency manifest"}
+		// No dependency manifest means there is no declared dependency to
+		// verify: the check is vacuously satisfied, not an unknown. A
+		// project that later adds a manifest is checked normally.
+		return Result{Status: Passed, Summary: "no recognized dependency manifest to check"}
 	}
 	return Result{Status: Passed, Summary: fmt.Sprintf("%d dependency manifest(s) have a lockfile", checked)}
 }
@@ -494,7 +497,21 @@ func (deliveryChecker) Description() string {
 
 func (deliveryChecker) Check(_ context.Context, in Input, _ map[string]any) Result {
 	if in.ChangeSet == nil {
-		return Result{Status: Skipped, Summary: "no change set to deliver"}
+		// A non-development step has no change set; what makes it
+		// deliverable is the release manifest the engine generated for
+		// this run. Its absence is a failure, never a silent pass.
+		if in.Store != nil && in.Project != nil && in.RunID != "" {
+			artifacts, err := in.Store.ListRunArtifacts(in.RunID)
+			if err != nil {
+				return Result{Status: Errored, Summary: "cannot list run artifacts", Error: err.Error()}
+			}
+			for i := range artifacts {
+				if artifacts[i].Kind == "release-manifest" {
+					return Result{Status: Passed, Summary: "release manifest present for this run"}
+				}
+			}
+		}
+		return Result{Status: Failed, Summary: "no release manifest produced for this run"}
 	}
 	added, modified, deleted, renamed := in.ChangeSet.Counts()
 	var blocking []string

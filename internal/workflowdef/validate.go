@@ -3,6 +3,8 @@ package workflowdef
 import (
 	"errors"
 	"fmt"
+	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/obelix-agency/obelix/internal/core"
@@ -269,6 +271,33 @@ func Validate(d *Decl) error {
 				acc("%s: upstream kind %q declared twice", at, kind)
 			}
 			upstreamSeen[kind] = true
+		}
+
+		// Operation: a closed set. A workflow can select an engine
+		// operation but never invent one.
+		if s.Operation != "" && !knownOperation(s.Operation) {
+			acc("%s: operation %q is unknown (valid operations: %s)", at, s.Operation, strings.Join(ValidOperations(), ", "))
+		}
+		// Scope entries are relative path prefixes; they must not escape
+		// the project and must not be absolute.
+		for _, scope := range s.Scope {
+			trimmed := strings.TrimSpace(scope)
+			if trimmed == "" || len(trimmed) > MaxScopeLength {
+				acc("%s: scope entries must be non-blank and at most %d bytes", at, MaxScopeLength)
+				continue
+			}
+			clean := path.Clean(filepath.ToSlash(trimmed))
+			if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+				acc("%s: scope %q must stay inside the project", at, scope)
+			}
+		}
+		if len(s.RequiredCapabilities) > MaxCapabilities {
+			acc("%s: requiredCapabilities has %d entries, max %d", at, len(s.RequiredCapabilities), MaxCapabilities)
+		}
+		for _, capability := range s.RequiredCapabilities {
+			if !plainName(capability) {
+				acc("%s: required capability %q must be a plain name", at, capability)
+			}
 		}
 
 		// Dependencies: must reference steps declared earlier (sequential
