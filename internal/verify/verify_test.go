@@ -99,7 +99,7 @@ func TestSecretsCheckerNeverEchoesTheValue(t *testing.T) {
 }
 
 func TestSecretsCheckerSkipsWithNoChangedFiles(t *testing.T) {
-	if res := runCheck(t, secretsChecker{}, Input{ProjectRoot: t.TempDir()}, nil); res.Status != Skipped {
+	if res := runCheck(t, secretsChecker{}, Input{ProjectRoot: t.TempDir()}, nil); res.Status != Blocked {
 		t.Fatalf("secrets = %+v", res)
 	}
 }

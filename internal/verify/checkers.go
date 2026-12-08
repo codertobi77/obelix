@@ -1,15 +1,19 @@
 package verify
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -100,7 +104,7 @@ func (integrityChecker) Description() string {
 }
 func (integrityChecker) Check(_ context.Context, in Input, _ map[string]any) Result {
 	if in.ChangeSet == nil || in.WorkspacePath == "" {
-		return Result{Status: Skipped, Summary: "no isolated workspace captured for this step"}
+		return Result{Status: Blocked, Summary: "no isolated workspace captured for this step"}
 	}
 	if err := workspace.New("", in.Clock).Verify(in.WorkspacePath, in.Files); err != nil {
 		return Result{Status: Failed, Summary: "workspace no longer matches the captured change set", Details: []string{err.Error()}}
@@ -133,48 +137,108 @@ func (secretsChecker) Description() string {
 }
 
 func (secretsChecker) Check(_ context.Context, in Input, _ map[string]any) Result {
-	if in.ChangeSet == nil && len(in.Files) == 0 {
-		return Result{Status: Skipped, Summary: "no changed files to scan"}
+	if len(in.Files) == 0 {
+		return Result{Status: Blocked, Summary: "no changed files to scan"}
 	}
 	base := baseDir(in)
 	if base == "" {
 		return Result{Status: Blocked, Summary: "no project or workspace directory"}
 	}
-	var details []string
+	var found []string
+	var unscannable []string
 	scanned := 0
 	for _, file := range in.Files {
-		switch file.Status {
-		case storage.ChangeDeleted:
-			continue
-		}
-		if file.Binary || file.Size > 1<<20 {
+		if file.Status == storage.ChangeDeleted {
 			continue
 		}
 		full, err := resolveWithin(base, file.Path)
 		if err != nil {
-			details = append(details, err.Error())
+			unscannable = append(unscannable, err.Error())
 			continue
 		}
-		data, err := os.ReadFile(full)
-		if err != nil {
-			details = append(details, fmt.Sprintf("%s: unreadable: %v", file.Path, err))
+		details, bad, scanErr := scanFileSecrets(full, file.Path)
+		found = append(found, details...)
+		if scanErr != nil {
+			unscannable = append(unscannable, fmt.Sprintf("%s: unreadable: %v", file.Path, scanErr))
+			continue
+		}
+		if bad != "" {
+			unscannable = append(unscannable, bad)
 			continue
 		}
 		scanned++
-		for lineNo, line := range strings.Split(string(data), "\n") {
-			for _, pattern := range secretPatterns {
-				if pattern.re.MatchString(line) {
-					// The matched value is never included: only its
-					// location and the pattern name.
-					details = append(details, fmt.Sprintf("%s:%d: %s", file.Path, lineNo+1, pattern.name))
-				}
-			}
-		}
 	}
-	if len(details) > 0 {
-		return Result{Status: Failed, Summary: fmt.Sprintf("%d possible secret(s) in changed files", len(details)), Details: details}
+	if len(found) > 0 {
+		return Result{Status: Failed, Summary: fmt.Sprintf("%d possible secret(s) in changed files", len(found)), Details: found}
+	}
+	if len(unscannable) > 0 {
+		return Result{Status: Blocked, Summary: fmt.Sprintf("%d changed file(s) could not be scanned for secrets", len(unscannable)), Details: unscannable}
 	}
 	return Result{Status: Passed, Summary: fmt.Sprintf("no secret pattern found in %d changed text file(s)", scanned)}
+}
+
+// scanFileSecrets streams one regular file looking for secret patterns.
+// The matched value is never included in a detail: only its location and
+// pattern name. Binary content, non-regular files and files beyond the
+// scan budget are reported as unscannable rather than silently clean.
+func scanFileSecrets(full, rel string) (details []string, unscannable string, err error) {
+	info, err := os.Lstat(full)
+	if err != nil {
+		return nil, "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, fmt.Sprintf("%s: not a regular file", rel), nil
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	const maxScanBytes = 32 << 20
+	const overlap = 1024
+	buf := make([]byte, 32<<10)
+	var tail []byte
+	tailLines := 0
+	total := 0
+	binary := false
+	for {
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			total += n
+			if total > maxScanBytes {
+				return details, fmt.Sprintf("%s: exceeds secret scan budget", rel), nil
+			}
+			chunk := buf[:n]
+			if bytes.IndexByte(chunk, 0) >= 0 {
+				binary = true
+			}
+			data := make([]byte, 0, len(tail)+len(chunk))
+			data = append(data, tail...)
+			data = append(data, chunk...)
+			for _, pattern := range secretPatterns {
+				for _, loc := range pattern.re.FindAllIndex(data, -1) {
+					line := tailLines + bytes.Count(data[:loc[0]], []byte{'\n'}) + 1
+					details = append(details, fmt.Sprintf("%s:%d: %s", rel, line, pattern.name))
+				}
+			}
+			keep := overlap
+			if len(data) < keep {
+				keep = len(data)
+			}
+			tailLines += bytes.Count(data[:len(data)-keep], []byte{'\n'})
+			tail = append([]byte{}, data[len(data)-keep:]...)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return details, "", rerr
+		}
+	}
+	if binary {
+		return details, fmt.Sprintf("%s: binary content cannot be certified secret-free by pattern scan", rel), nil
+	}
+	return details, "", nil
 }
 
 // ---------- artifacts ----------
@@ -191,6 +255,9 @@ func (artifactsChecker) Check(_ context.Context, in Input, params map[string]any
 	if kind == "" {
 		return Result{Status: Blocked, Summary: "artifacts checker requires a kind"}
 	}
+	if in.RunID == "" {
+		return Result{Status: Blocked, Summary: "artifacts checker requires a run binding"}
+	}
 	if in.Store == nil || in.Project == nil {
 		return Result{Status: Blocked, Summary: "artifact check requires a database"}
 	}
@@ -200,7 +267,7 @@ func (artifactsChecker) Check(_ context.Context, in Input, params map[string]any
 	}
 	var latest *storage.Artifact
 	for i := range artifacts {
-		if artifacts[i].Kind == kind && (in.RunID == "" || artifacts[i].RunID == in.RunID) {
+		if artifacts[i].Kind == kind && artifacts[i].RunID == in.RunID {
 			latest = &artifacts[i]
 		}
 	}
@@ -237,6 +304,9 @@ func (filesChecker) Description() string {
 }
 
 func (filesChecker) Check(_ context.Context, in Input, params map[string]any) Result {
+	if len(paramStrings(params, "exist")) == 0 && len(paramStrings(params, "absent")) == 0 {
+		return Result{Status: Blocked, Summary: "files checker requires exist or absent expectations"}
+	}
 	base := baseDir(in)
 	if base == "" {
 		return Result{Status: Blocked, Summary: "no project or workspace directory"}
@@ -284,10 +354,10 @@ func (gitChecker) Check(ctx context.Context, in Input, params map[string]any) Re
 		return Result{Status: Blocked, Summary: "no project or workspace directory"}
 	}
 	if _, err := os.Stat(filepath.Join(base, ".git")); err != nil {
-		return Result{Status: Skipped, Summary: "not a git working tree"}
+		return Result{Status: NotApplicable, Summary: "not a git working tree"}
 	}
 	if !paramBool(params, "clean", true) {
-		return Result{Status: Passed, Summary: "git status not required to be clean"}
+		return Result{Status: NotApplicable, Summary: "git status not required to be clean"}
 	}
 	out, err := gitStatus(ctx, base)
 	if err != nil {
@@ -346,9 +416,9 @@ func (commandChecker) Check(ctx context.Context, in Input, params map[string]any
 	if in.Cfg == nil {
 		return Result{Status: Blocked, Summary: "command checker requires a configuration"}
 	}
-	if strings.HasPrefix(name, "go-") {
-		if _, err := os.Stat(filepath.Join(in.ProjectRoot, "go.mod")); err != nil {
-			return Result{Status: Skipped, Summary: fmt.Sprintf("command %q does not apply: no go.mod", name)}
+	if strings.HasPrefix(name, "go-") && !declaredCommand(in.Cfg, name) {
+		if _, err := os.Stat(filepath.Join(baseDir(in), "go.mod")); err != nil {
+			return Result{Status: NotApplicable, Summary: fmt.Sprintf("command %q does not apply: no go.mod", name)}
 		}
 	}
 	cmd, ok := in.Cfg.VerificationCommand(in.ProjectRoot, name)
@@ -435,13 +505,25 @@ func (commandChecker) Check(ctx context.Context, in Input, params map[string]any
 
 // ---------- dependencies ----------
 
-var manifestLocks = []struct {
+type manifestLock struct {
 	manifest string
 	locks    []string
-}{
+}
+
+var manifestLocks = []manifestLock{
 	{"package.json", []string{"bun.lock", "bun.lockb", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"}},
 	{"Cargo.toml", []string{"Cargo.lock"}},
 	{"go.mod", []string{"go.sum"}},
+	{"go.work", []string{"go.work.sum"}},
+}
+
+// unsupportedManifests are recognized dependency declarations for
+// which this checker has no lockfile-consistency rule. Their presence
+// is blocked, never mistaken for "no dependencies".
+var unsupportedManifests = map[string]bool{
+	"requirements.txt": true, "Pipfile": true, "pyproject.toml": true,
+	"pom.xml": true, "build.gradle": true, "build.gradle.kts": true,
+	"Gemfile": true, "composer.json": true, "packages.config": true,
 }
 
 type dependenciesChecker struct{}
@@ -456,34 +538,96 @@ func (dependenciesChecker) Check(_ context.Context, in Input, _ map[string]any) 
 	if base == "" {
 		return Result{Status: Blocked, Summary: "no project or workspace directory"}
 	}
-	var details []string
-	checked := 0
-	for _, pair := range manifestLocks {
-		if _, err := os.Stat(filepath.Join(base, pair.manifest)); err != nil {
-			continue
+	type foundManifest struct {
+		dir      string
+		manifest string
+		pair     *manifestLock
+	}
+	var recognized []foundManifest
+	var unsupported []string
+	count := 0
+	walkErr := filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		checked++
-		found := false
-		for _, lock := range pair.locks {
-			if _, err := os.Stat(filepath.Join(base, lock)); err == nil {
-				found = true
-				break
+		if entry.IsDir() {
+			switch entry.Name() {
+			case ".git", ".obelix", "node_modules", "vendor":
+				if path != base {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		count++
+		if count > 20000 {
+			return fmt.Errorf("dependency scan budget exceeded")
+		}
+		name := entry.Name()
+		dir := filepath.Dir(path)
+		rel, _ := filepath.Rel(base, path)
+		for i := range manifestLocks {
+			if manifestLocks[i].manifest == name {
+				pair := manifestLocks[i]
+				recognized = append(recognized, foundManifest{dir: dir, manifest: filepath.ToSlash(rel), pair: &pair})
+				return nil
 			}
 		}
-		if !found {
-			details = append(details, fmt.Sprintf("%s has no lockfile (%s)", pair.manifest, strings.Join(pair.locks, ", ")))
+		if unsupportedManifests[name] {
+			unsupported = append(unsupported, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return Result{Status: Blocked, Summary: "cannot scan dependency manifests", Error: walkErr.Error()}
+	}
+	if len(unsupported) > 0 {
+		sort.Strings(unsupported)
+		return Result{Status: Blocked, Summary: "unsupported dependency manifest format(s) present", Details: unsupported}
+	}
+	if len(recognized) == 0 {
+		return Result{Status: NotApplicable, Summary: "no dependency manifest found"}
+	}
+	var details []string
+	for _, found := range recognized {
+		var present string
+		empty := ""
+		for _, lock := range found.pair.locks {
+			info, err := os.Stat(filepath.Join(found.dir, lock))
+			if err != nil || info.IsDir() {
+				continue
+			}
+			present = lock
+			if info.Size() == 0 {
+				empty = lock
+			}
+			break
+		}
+		if present == "" {
+			details = append(details, fmt.Sprintf("%s has no lockfile (%s)", found.manifest, strings.Join(found.pair.locks, ", ")))
+			continue
+		}
+		if empty != "" && !emptyGoSumOK(found.dir, found.pair.manifest) {
+			details = append(details, fmt.Sprintf("%s lockfile %s is empty", found.manifest, empty))
 		}
 	}
 	if len(details) > 0 {
-		return Result{Status: Failed, Summary: "dependency manifests without a lockfile", Details: details}
+		return Result{Status: Failed, Summary: "dependency manifests without a valid lockfile", Details: details}
 	}
-	if checked == 0 {
-		// No dependency manifest means there is no declared dependency to
-		// verify: the check is vacuously satisfied, not an unknown. A
-		// project that later adds a manifest is checked normally.
-		return Result{Status: Passed, Summary: "no recognized dependency manifest to check"}
+	return Result{Status: Passed, Summary: fmt.Sprintf("%d dependency manifest(s) have a lockfile (presence only; no vulnerability scan)", len(recognized))}
+}
+
+// emptyGoSumOK reports whether an empty go.sum is legitimate: go.mod
+// declares no external requirements.
+func emptyGoSumOK(dir, manifest string) bool {
+	if filepath.Base(manifest) != "go.mod" {
+		return false
 	}
-	return Result{Status: Passed, Summary: fmt.Sprintf("%d dependency manifest(s) have a lockfile", checked)}
+	data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		return false
+	}
+	return !strings.Contains(string(data), "require")
 }
 
 // ---------- delivery ----------
@@ -538,29 +682,38 @@ func (priorChecksChecker) Description() string {
 func (priorChecksChecker) Check(_ context.Context, in Input, params map[string]any) Result {
 	steps := paramStrings(params, "steps")
 	if len(steps) == 0 {
-		return Result{Status: Skipped, Summary: "no earlier step named"}
+		return Result{Status: Blocked, Summary: "no earlier step named"}
 	}
 	if in.Store == nil || in.RunID == "" {
 		return Result{Status: Blocked, Summary: "prior checks require a persisted run"}
+	}
+	if in.ChangeSetID == "" {
+		return Result{Status: Blocked, Summary: "prior checks require a change-set binding"}
 	}
 	runs, err := in.Store.ListRunVerifications(in.RunID)
 	if err != nil {
 		return Result{Status: Errored, Summary: "cannot list earlier verifications", Error: err.Error()}
 	}
-	passed := map[string]bool{}
-	for _, run := range runs {
-		if run.Status == storage.VerificationPassed {
-			passed[run.Step] = true
+	// Only the latest post-agent campaign of each step counts, and only
+	// when it is bound to the very change set being verified now. A
+	// later failure therefore supersedes an earlier pass.
+	latest := map[string]*storage.VerificationRun{}
+	for i := range runs {
+		if runs[i].Phase == storage.VerificationPhasePostAgent {
+			v := runs[i]
+			latest[v.Step] = &v
 		}
 	}
 	var missing []string
 	for _, step := range steps {
-		if !passed[step] {
+		v, ok := latest[step]
+		if !ok || v.Status != storage.VerificationPassed || v.ChangeSetID != in.ChangeSetID ||
+			(in.ChangeSetHash != "" && v.ChangeSetHash != in.ChangeSetHash) {
 			missing = append(missing, step)
 		}
 	}
 	if len(missing) > 0 {
-		return Result{Status: Failed, Summary: "earlier steps have no passing verification", Details: missing}
+		return Result{Status: Failed, Summary: "earlier steps have no passing verification bound to this change set", Details: missing}
 	}
 	return Result{Status: Passed, Summary: fmt.Sprintf("%d earlier step(s) verified", len(steps))}
 }

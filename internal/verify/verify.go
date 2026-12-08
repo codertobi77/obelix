@@ -30,11 +30,12 @@ type Status string
 // Checker outcomes. skipped and blocked are distinct from passed and are
 // never reported as success.
 const (
-	Passed  Status = "passed"
-	Failed  Status = "failed"
-	Skipped Status = "skipped"
-	Blocked Status = "blocked"
-	Errored Status = "error"
+	Passed        Status = "passed"
+	Failed        Status = "failed"
+	Skipped       Status = "skipped"
+	Blocked       Status = "blocked"
+	Errored       Status = "error"
+	NotApplicable Status = "not_applicable"
 )
 
 // Check selects one checker and its parameters. Required checks decide
