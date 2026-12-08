@@ -235,11 +235,14 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	}
 	mask := newMasker(secretValues)
 	sink := r.sink
+	streamMask := newStreamMasker(mask)
 	output := func(stream agent.Stream, chunk []byte) {
 		if sink == nil || len(chunk) == 0 {
 			return
 		}
-		sink(Event{At: time.Now().UTC(), Stream: string(stream), Text: mask.Mask(string(chunk))})
+		if text := streamMask.Write(string(stream), chunk); text != "" {
+			sink(Event{At: time.Now().UTC(), Stream: string(stream), Text: text})
+		}
 	}
 
 	execResult, execErr := chosen.Execute(ctx, agent.Request{
@@ -249,6 +252,11 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		Timeout:     req.Timeout,
 		Output:      output,
 	})
+	for _, stream := range []agent.Stream{agent.StreamStdout, agent.StreamStderr} {
+		if text := streamMask.Flush(string(stream)); text != "" && sink != nil {
+			sink(Event{At: time.Now().UTC(), Stream: string(stream), Text: text})
+		}
+	}
 	result.FinishedAt = time.Now().UTC()
 	if execResult != nil {
 		result.ExitCode = execResult.ExitCode
@@ -365,6 +373,72 @@ func newMasker(values []string) *masker {
 	}
 	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
 	return &masker{values: out}
+}
+
+// streamMasker masks a chunked stream without leaking a secret split
+// across chunk boundaries: it holds back a tail of (longest secret - 1)
+// bytes per stream until more input (or Flush) arrives.
+type streamMasker struct {
+	masker   *masker
+	pending  map[string]string
+	holdback int
+}
+
+func newStreamMasker(m *masker) *streamMasker {
+	s := &streamMasker{masker: m, pending: map[string]string{}}
+	if m != nil {
+		for _, v := range m.values {
+			if len(v)-1 > s.holdback {
+				s.holdback = len(v) - 1
+			}
+		}
+	}
+	return s
+}
+
+func (s *streamMasker) Write(stream string, chunk []byte) string {
+	if s == nil || s.masker == nil || len(s.masker.values) == 0 {
+		return string(chunk)
+	}
+	buf := s.pending[stream] + string(chunk)
+	// Emit the longest prefix that does not end with a proper prefix
+	// of any secret: anything beyond that cut could still complete
+	// into a secret with the next chunk, so it stays pending.
+	cut := 0
+	for end := len(buf); end > 0; end-- {
+		if !s.endsWithSecretPrefix(buf[:end]) {
+			cut = end
+			break
+		}
+	}
+	s.pending[stream] = buf[cut:]
+	return s.masker.Mask(buf[:cut])
+}
+
+// endsWithSecretPrefix reports whether s ends with a non-empty proper
+// prefix of a known secret value.
+func (s *streamMasker) endsWithSecretPrefix(text string) bool {
+	for _, secret := range s.masker.values {
+		maxLen := len(secret) - 1
+		if maxLen > len(text) {
+			maxLen = len(text)
+		}
+		for l := 1; l <= maxLen; l++ {
+			if text[len(text)-l:] == secret[:l] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *streamMasker) Flush(stream string) string {
+	if s == nil || s.masker == nil {
+		return ""
+	}
+	pending := s.pending[stream]
+	delete(s.pending, stream)
+	return s.masker.Mask(pending)
 }
 
 // Mask replaces every known secret value with a fixed marker.

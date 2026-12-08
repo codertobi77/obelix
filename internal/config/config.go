@@ -25,6 +25,11 @@ type Config struct {
 	// automatically at a lifecycle step.
 	Verification Verification `yaml:"verification" json:"verification"`
 	UI           UI           `yaml:"ui"         json:"ui"`
+
+	// verificationOrigins records, per verification command name,
+	// which configuration layer introduced it (global | project).
+	// It is runtime provenance only and is never serialized.
+	verificationOrigins map[string]string
 }
 
 // App holds identity metadata for the application.
@@ -122,6 +127,12 @@ type Verification struct {
 	// a report (for example build and tests before Quality Assurance).
 	PreAgent map[string][]string   `yaml:"pre_agent" json:"pre_agent"`
 	Commands []VerificationCommand `yaml:"commands" json:"commands"`
+	// TrustProjectCommands, set in the *global* user configuration,
+	// authorizes verification commands that originate from a
+	// project's own .obelix/config.yaml. Without it those commands
+	// are not executed: a repository file alone never authorizes code
+	// execution.
+	TrustProjectCommands bool `yaml:"trust_project_commands" json:"trust_project_commands"`
 }
 
 // VerificationCommand is one named, controlled command. The executable is

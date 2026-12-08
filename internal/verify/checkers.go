@@ -500,6 +500,12 @@ func (commandChecker) Check(ctx context.Context, in Input, params map[string]any
 		result.Status = Passed
 		result.Summary = fmt.Sprintf("command %q passed", name)
 	}
+	for _, envName := range cmd.Env {
+		if value := os.Getenv(envName); len(value) >= 4 {
+			result.Output = strings.ReplaceAll(result.Output, value, "***")
+			result.Error = strings.ReplaceAll(result.Error, value, "***")
+		}
+	}
 	return result
 }
 

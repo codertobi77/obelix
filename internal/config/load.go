@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 
 	"gopkg.in/yaml.v3"
 )
@@ -62,6 +63,7 @@ func Load(home, cwd, globalPath string) (*Config, []string, error) {
 		if err := apply(globalPath); err != nil {
 			return nil, nil, err
 		}
+		cfg.markVerificationOrigins("global")
 	case err == nil:
 		return nil, nil, fmt.Errorf("configuration path %s is a directory", globalPath)
 	case os.IsNotExist(err):
@@ -72,8 +74,21 @@ func Load(home, cwd, globalPath string) (*Config, []string, error) {
 		return nil, nil, fmt.Errorf("read configuration %s: %w", globalPath, err)
 	}
 	if projectPath, ok := FindProjectConfig(cwd, home); ok {
+		before := map[string]VerificationCommand{}
+		for _, cmd := range cfg.Verification.Commands {
+			before[cmd.Name] = cmd
+		}
 		if err := apply(projectPath); err != nil {
 			return nil, nil, err
+		}
+		if cfg.verificationOrigins == nil {
+			cfg.verificationOrigins = map[string]string{}
+		}
+		for _, cmd := range cfg.Verification.Commands {
+			old, existed := before[cmd.Name]
+			if !existed || !reflect.DeepEqual(old, cmd) {
+				cfg.verificationOrigins[cmd.Name] = "project"
+			}
 		}
 	}
 
