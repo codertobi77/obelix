@@ -235,6 +235,10 @@ func newVerifyRunCmd(a *app.App, out io.Writer) *cobra.Command {
 					return err
 				}
 				in.ChangeSetID = cs.ID
+				in.ChangeSet = verify.ChangeSetFromStored(&cs, files, snap.Mode)
+				in.ChangeSetHash = verify.FingerprintChangeSet(&cs, files)
+				in.DevelopmentAttemptID = cs.AttemptID
+				in.Phase = storage.VerificationPhaseManual
 				in.WorkspacePath = snap.Path
 				in.WorkspaceMode = snap.Mode
 				in.Files = files

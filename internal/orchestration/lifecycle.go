@@ -12,6 +12,7 @@ import (
 	"github.com/obelix-agency/obelix/internal/storage"
 	"github.com/obelix-agency/obelix/internal/verify"
 	"github.com/obelix-agency/obelix/internal/workflow"
+	"github.com/obelix-agency/obelix/internal/workspace"
 )
 
 // This file implements the lifecycle operations attached to a step: the
@@ -106,6 +107,14 @@ func (e *Engine) prepareDelivery(proj *storage.Project, run *storage.WorkflowRun
 	if err != nil {
 		return fmt.Errorf("delivery: list artifacts: %w", err)
 	}
+	if e.deps.Artifacts == nil {
+		return errors.New("delivery blocked: artifact service is not configured")
+	}
+	for _, a := range arts {
+		if err := e.deps.Artifacts.Verify(proj, a); err != nil {
+			return fmt.Errorf("delivery blocked: artifact %s failed integrity verification: %w", a.ID, err)
+		}
+	}
 	sets, err := e.deps.Store.ListRunChangeSets(run.ID)
 	if err != nil {
 		return fmt.Errorf("delivery: list change sets: %w", err)
@@ -199,6 +208,15 @@ func (e *Engine) ensurePriorVerifications(run *storage.WorkflowRun) error {
 	var problems []string
 	if cs.Status != storage.ChangeSetVerified {
 		problems = append(problems, fmt.Sprintf("latest change set %s is not verified (status %s)", cs.ID, cs.Status))
+	}
+	var findings []workspace.Finding
+	if cs.Findings != "" {
+		_ = json.Unmarshal([]byte(cs.Findings), &findings)
+	}
+	for _, f := range findings {
+		if f.Severity == workspace.SeverityBlocking {
+			problems = append(problems, fmt.Sprintf("change set has a blocking finding (%s): %s", f.Kind, f.Message))
+		}
 	}
 	if len(files) > 0 {
 		if e.deps.Workspaces == nil {

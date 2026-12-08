@@ -280,3 +280,50 @@ verification:
 		t.Fatalf("run = %+v", run)
 	}
 }
+
+func TestVerifyRunWithChangeSetBindsIntegrity(t *testing.T) {
+	home := tempEnv(t)
+	cfg := runFixtureConfig(t, home, workspaceAgentScript)
+	appendConfig(t, cfg, verificationSection)
+	if code, out, errOut := runCLI(t, "--config", cfg, "init"); code != 0 {
+		t.Fatalf("init exit = %d\n%s\n%s", code, out, errOut)
+	}
+	if err := os.MkdirAll(".obelix/workflows", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(".obelix/workflows/build-feature.yaml", []byte(developmentWorkflow), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := runCLI(t, "--config", cfg, "run", "start", "--workflow", "build-feature", "--trust-workflow", "--goal", "build it", "--json"); code != 0 {
+		t.Fatalf("run start exit = %d\n%s\n%s", code, out, errOut)
+	}
+	code, out, errOut := runCLI(t, "--config", cfg, "changes", "list", "--json")
+	if code != 0 {
+		t.Fatalf("changes list exit = %d\n%s", code, errOut)
+	}
+	var listed struct {
+		ChangeSets []struct {
+			ID string `json:"id"`
+		} `json:"change_sets"`
+	}
+	if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.ChangeSets) != 1 {
+		t.Fatalf("changes list = %v (%v): %s", listed, err, out)
+	}
+	code, out, errOut = runCLI(t, "--config", cfg, "verify", "run", "development", "--change-set", listed.ChangeSets[0].ID, "--json")
+	if code != 0 {
+		t.Fatalf("verify run exit = %d\n%s\n%s", code, out, errOut)
+	}
+	var rep verifyRunJSON
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("invalid verify json: %v\n%s", err, out)
+	}
+	found := false
+	for _, res := range rep.Results {
+		if res.CheckID == "integrity" && res.Status == "passed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("integrity must pass with a bound change set, got %+v", rep.Results)
+	}
+}

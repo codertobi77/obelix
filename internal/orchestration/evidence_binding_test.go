@@ -223,3 +223,73 @@ func TestRunCheckSuiteNewFileIsDetected(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareDeliveryRefusesTamperedArtifact(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	h.engine.deps.Verifier = verify.New(h.store, core.SystemClock())
+	run := mustStart(h, false)
+	cs := seedBoundChangeSet(t, h, run.ID, "chs_bound", "att_dev")
+	for _, step := range []string{"quality_assurance", "security_review"} {
+		insertBoundCampaign(t, h, run.ID, step, cs, storage.VerificationPassed)
+	}
+	arts, err := h.store.ListRunArtifacts(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var brief *storage.Artifact
+	for i := range arts {
+		if arts[i].Kind == "brief" {
+			brief = &arts[i]
+		}
+	}
+	if brief == nil {
+		t.Fatalf("brief artifact missing: %+v", arts)
+	}
+	if err := os.WriteFile(filepath.Join(h.projDir, brief.Path), []byte("tampered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = h.engine.prepareDelivery(h.proj, run, storage.Task{ID: "tsk_delivery", RunID: run.ID}, workflow.Step{State: workflow.StateDelivery})
+	if err == nil || !strings.Contains(err.Error(), "integrity") {
+		t.Fatalf("delivery must refuse a tampered artifact, got %v", err)
+	}
+	arts, err = h.store.ListRunArtifacts(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range arts {
+		if a.Kind == "release-manifest" {
+			t.Fatal("no release manifest may be written when delivery is blocked")
+		}
+	}
+}
+
+func TestEnsurePriorVerificationsRejectsBlockingFinding(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	h.engine.deps.Verifier = verify.New(h.store, core.SystemClock())
+	run := mustStart(h, false)
+	now := core.FormatTime(time.Now())
+	snap := storage.WorkspaceSnapshot{
+		ID: "wsp_block", ProjectID: h.proj.ID, RunID: run.ID, TaskID: "tsk_dev",
+		AttemptID: "att_dev", Step: "development", Mode: "copy", Path: h.projDir, CreatedAt: now,
+	}
+	if err := h.store.CreateWorkspaceSnapshot(snap); err != nil {
+		t.Fatal(err)
+	}
+	cs := storage.ChangeSet{
+		ID: "chs_block", ProjectID: h.proj.ID, RunID: run.ID, TaskID: "tsk_dev",
+		AttemptID: "att_dev", Step: "development", WorkspaceID: snap.ID,
+		Status: storage.ChangeSetVerified, PatchSHA256: "patchhash",
+		Findings:  "[{\"kind\":\"bad\",\"severity\":\"blocking\",\"path\":\"a.txt\",\"message\":\"bad thing\"}]",
+		CreatedAt: now,
+	}
+	if err := h.store.CreateChangeSet(cs, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"quality_assurance", "security_review"} {
+		insertBoundCampaign(t, h, run.ID, step, cs, storage.VerificationPassed)
+	}
+	err := h.engine.ensurePriorVerifications(run)
+	if err == nil || !strings.Contains(err.Error(), "blocking finding") {
+		t.Fatalf("a blocking finding must refuse delivery, got %v", err)
+	}
+}
