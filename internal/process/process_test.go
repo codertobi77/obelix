@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -41,16 +42,36 @@ func TestProcessHelper(t *testing.T) {
 	case "sleep":
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
-	case "spawn-sleep":
-		child := exec.Command(os.Args[0], "-test.run=TestProcessHelper", "--", "sleep")
+	case "spawn-sleep", "spawn-ignore":
+		mode := "sleep"
+		if args[0] == "spawn-ignore" {
+			mode = "ignore-sleep"
+		}
+		childArgs := []string{os.Args[0], "-test.run=TestProcessHelper", "--", mode}
+		if mode == "ignore-sleep" {
+			childArgs = append(childArgs, args[1])
+		}
+		child := exec.Command(childArgs[0], childArgs[1:]...)
 		child.Stdout = os.Stdout
 		child.Stderr = os.Stderr
 		if err := child.Start(); err != nil {
 			os.Stderr.WriteString("child start failed: " + err.Error())
 			os.Exit(9)
 		}
-		os.Stdout.WriteString("child:" + strconv.Itoa(child.Process.Pid))
+		os.Stdout.WriteString("leader:" + strconv.Itoa(os.Getpid()) + " child:" + strconv.Itoa(child.Process.Pid))
 		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	case "ignore-sleep":
+		signal.Ignore(syscall.SIGTERM)
+		side := args[1]
+		for i := 0; i < 600; i++ {
+			f, err := os.OpenFile(side, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+			if err == nil {
+				_, _ = f.WriteString("tick\n")
+				_ = f.Close()
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 		os.Exit(0)
 	}
 	os.Exit(2)
@@ -130,6 +151,34 @@ func TestRunCancellationIsReported(t *testing.T) {
 	}
 }
 
+func parseLeaderChild(t *testing.T, out string) (int, int) {
+	t.Helper()
+	fields := strings.Fields(out)
+	if len(fields) != 2 {
+		t.Fatalf("leader/child pids not captured: %q", out)
+	}
+	leader, err1 := strconv.Atoi(strings.TrimPrefix(fields[0], "leader:"))
+	child, err2 := strconv.Atoi(strings.TrimPrefix(fields[1], "child:"))
+	if err1 != nil || err2 != nil {
+		t.Fatalf("leader/child pids not captured: %q", out)
+	}
+	return leader, child
+}
+
+func waitGroupGone(t *testing.T, leader, child int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		groupErr := syscall.Kill(-leader, 0)
+		childErr := syscall.Kill(child, 0)
+		if groupErr != nil && childErr != nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("process group %d (child %d) survived termination", leader, child)
+}
+
 func TestRunKillsDescendantsOnTimeout(t *testing.T) {
 	out := NewCapWriter(256)
 	start := time.Now()
@@ -144,19 +193,34 @@ func TestRunKillsDescendantsOnTimeout(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 6*time.Second {
 		t.Fatalf("descendant termination took %s", elapsed)
 	}
-	pidText := strings.TrimPrefix(out.String(), "child:")
-	pid, convErr := strconv.Atoi(pidText)
-	if convErr != nil {
-		t.Fatalf("child pid not captured: %q", out.String())
+	leader, child := parseLeaderChild(t, out.String())
+	// The descendant's group is the leader's group: probing -child
+	// would be meaningless (no such group), so probe -leader and the
+	// child PID itself.
+	waitGroupGone(t, leader, child)
+}
+
+func TestRunKillsSIGTERMIgnoringDescendants(t *testing.T) {
+	dir := t.TempDir()
+	side := dir + "/ticks"
+	out := NewCapWriter(256)
+	_, err := runHelper(t, []string{"spawn-ignore", side}, Spec{
+		Timeout: 500 * time.Millisecond,
+		Grace:   300 * time.Millisecond,
+		Stdout:  out,
+	})
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("error = %v, want ErrTimeout", err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(-pid, 0); err != nil {
-			return // group is gone
-		}
-		time.Sleep(50 * time.Millisecond)
+	leader, child := parseLeaderChild(t, out.String())
+	waitGroupGone(t, leader, child)
+	// The SIGTERM-ignoring descendant must have stopped writing.
+	info1, err1 := os.Stat(side)
+	time.Sleep(300 * time.Millisecond)
+	info2, err2 := os.Stat(side)
+	if err1 == nil && err2 == nil && info2.Size() != info1.Size() {
+		t.Fatalf("descendant kept writing after termination: %d -> %d bytes", info1.Size(), info2.Size())
 	}
-	t.Fatalf("descendant process group %d survived cancellation", pid)
 }
 
 func TestRunRejectsMissingDirectory(t *testing.T) {

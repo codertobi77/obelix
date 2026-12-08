@@ -3,9 +3,12 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/obelix-agency/obelix/internal/app"
 	"github.com/spf13/cobra"
@@ -21,6 +24,18 @@ const banner = `
 // command tree and maps errors to a process exit code. Errors are printed
 // once, prefixed with the binary name.
 func Run(args []string, stdout, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return RunContext(ctx, args, stdout, stderr)
+}
+
+// RunContext is Run with a caller-provided context. The context is
+// threaded through Cobra into the orchestration engine so a cancelled
+// CLI (Ctrl-C / SIGTERM) reaches the external agent process group.
+func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintln(stderr, "obelix:", err)
@@ -33,7 +48,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	root := New(app.New(home, cwd), stdout, stderr)
 	root.SetArgs(args)
-	if err := root.Execute(); err != nil {
+	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(stderr, "obelix:", err)
 		return 1
 	}

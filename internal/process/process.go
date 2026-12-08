@@ -145,6 +145,13 @@ func Run(ctx context.Context, spec Spec) (*Result, error) {
 		terminated = true
 		waitErr = terminate(cmd, waitDone, grace)
 	}
+	if !result.TimedOut && !result.Cancelled && !processGroupGone(cmd) {
+		// A one-shot execution must not leak descendants that
+		// outlive the leader in its process group.
+		forceKill(cmd)
+		waitProcessGroupGone(cmd, grace)
+		terminated = true
+	}
 	result.FinishedAt = time.Now()
 	result.Duration = result.FinishedAt.Sub(started)
 
@@ -175,13 +182,21 @@ func terminate(cmd *exec.Cmd, waitDone <-chan error, grace time.Duration) error 
 	requestTerminate(cmd)
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
+	var waitErr error
 	select {
-	case err := <-waitDone:
-		return err
+	case waitErr = <-waitDone:
 	case <-timer.C:
 		forceKill(cmd)
-		return <-waitDone
+		waitErr = <-waitDone
 	}
+	// The leader exiting does not prove the process group is gone:
+	// descendants that ignored SIGTERM (or detached their pipes) may
+	// still be alive. Force-kill the group and wait for it to vanish.
+	if !processGroupGone(cmd) {
+		forceKill(cmd)
+		waitProcessGroupGone(cmd, grace)
+	}
+	return waitErr
 }
 
 // CapWriter captures a bounded prefix of a stream and reports truncation.
