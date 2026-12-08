@@ -15,7 +15,7 @@ import (
 const lifecycleAgentScript = `if [ "$1" = "--version" ]; then echo fake-agent 1.0; exit 0; fi
 cat >/dev/null
 printf '## Opportunity brief\n\nThe opportunity is worth building.\n\n## Objectives\n\n- objective one\n\n## Specification\n\nThe specification body.\n\n## Acceptance criteria\n\n- criterion one\n\n## UX Objectives\n\nUsable and accessible.\n\n## User Journeys\n\n- signup journey\n\n## Information Architecture\n\nThree areas.\n\n## Screens and Interfaces\n\nSignup and dashboard.\n\n## Accessibility and Responsive Design\n\nWCAG AA.\n\n## System Overview\n\nA modular monolith.\n\n## Logical Architecture\n\nThree layers.\n\n## Data Model\n\nUsers and projects.\n\n## Technology Choices\n\nGo and SQLite.\n\n## Testing Strategy\n\nUnit and integration tests.\n\n## QA Summary\n\nThe candidate change set builds and its tests pass.\n\n## Test Results\n\nAll configured checks passed.\n\n## Known Issues\n\nNone blocking.\n\n## Security Summary\n\nNo secret or dependency issue was found.\n\n## Findings\n\nNone critical.\n\n## Mitigations\n\nNone required.\n\n## Release Summary\n\nThis run is ready for a human-approved release.\n\n## Deployment Instructions\n\nBuild with the configured verification commands and deploy manually.\n\n## Rollback Plan\n\nRedeploy the previous release.\n\n## What Went Well\n\nThe pipeline produced verifiable evidence.\n\n## What Did Not\n\nNothing blocking.\n\n## Actions\n\nKeep the change set small.\n'
-printf 'package main\n\nfunc main() {}\n' > implementation.txt
+printf 'package main\n\nfunc main() {}\n// pid %s\n' "$$" > implementation.txt
 `
 
 func resumeRunJSON(t *testing.T, cfg, runID string) runJSON {

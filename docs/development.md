@@ -67,8 +67,9 @@ ordered list of SQL statements executed in one transaction. To evolve the schema
 `internal/app`. Tags drive releases; CI (`.github/workflows/ci.yml`) builds,
 vets and tests on every push and pull request.
 
-Two places carry the version and must agree: `internal/app.Version` (what
-`obelix version` prints from a plain `go build`) and the `VERSION ?=` default in
-the `Makefile` (what `make build` stamps). Bump both when preparing a release,
-then confirm `make build && ./bin/obelix version` reports the new version. An
-explicit `make build VERSION=x.y.z` still overrides the default.
+The single source of truth is the `VERSION` file at the repository root.
+The `Makefile` stamps that value, `internal/app.Version` carries the same
+default for a plain `go build`, and a test keeps them (and
+`configs/default.yaml`) in agreement. Bump `VERSION` when preparing a
+release, then confirm `make build && ./bin/obelix version` reports the new
+version. An explicit `make build VERSION=x.y.z` still overrides it.

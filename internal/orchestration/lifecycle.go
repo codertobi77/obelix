@@ -458,17 +458,38 @@ func (e *Engine) buildRetrospective(proj *storage.Project, run *storage.Workflow
 func (e *Engine) operationContext(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, step workflow.Step) (string, error) {
 	switch step.Operation {
 	case workflow.OperationRetrospective:
-		return e.buildRetrospective(proj, run, task, step)
+		content, err := e.buildRetrospective(proj, run, task, step)
+		if err != nil {
+			return "", err
+		}
+		if len(content) <= MaxOperationData {
+			return content, nil
+		}
+		var data retrospectiveData
+		if err := json.Unmarshal([]byte(content), &data); err == nil {
+			return fmt.Sprintf("{\"run_id\":%q,\"summary\":true,\"tasks\":%d,\"attempts\":%d,\"change_sets\":%d,\"verifications\":%d,\"approvals\":%d,\"note\":\"complete record in the retrospective-data artifact\"}", data.RunID, len(data.Tasks), data.Attempts, len(data.ChangeSets), len(data.Verifications), len(data.Approvals)), nil
+		}
+		return content, nil
 	case workflow.OperationQualityAssurance, workflow.OperationSecurityReview:
 		if cs, ws, files, err := e.latestChangeContext(run.ID); err != nil {
 			return "", err
 		} else if cs != nil {
+			const maxListed = 100
 			var b strings.Builder
 			fmt.Fprintf(&b, "- change set: %s\n", cs.ID)
 			fmt.Fprintf(&b, "- workspace: %s\n", ws)
 			fmt.Fprintf(&b, "- changed files: %d\n", len(files))
-			for _, f := range files {
+			for i, f := range files {
+				if i >= maxListed {
+					break
+				}
 				fmt.Fprintf(&b, "  - %s (%s, %d bytes)\n", f.Path, f.Status, f.Size)
+			}
+			if len(files) > maxListed {
+				fmt.Fprintf(&b, "  - ... and %d more changed file(s) omitted here; inspect change set %s for the complete list\n", len(files)-maxListed, cs.ID)
+			}
+			if b.Len() > MaxOperationData {
+				return fmt.Sprintf("- change set: %s\n- workspace: %s\n- changed files: %d (file list omitted: exceeds mission budget; inspect change set %s)\n", cs.ID, ws, len(files), cs.ID), nil
 			}
 			return b.String(), nil
 		}

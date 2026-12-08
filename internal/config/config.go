@@ -151,7 +151,7 @@ type VerificationCommand struct {
 // configs/default.yaml, which is the file written by `obelix init`.
 func Default() *Config {
 	return &Config{
-		App:       App{Name: "ΦBelix", Version: "0.6.3"},
+		App:       App{Name: "ΦBelix", Version: "0.6.4"},
 		Workspace: Workspace{Path: "~/.obelix"},
 		Agent:     Agent{Provider: "generic", Timeout: 1800},
 		Gstack:    Gstack{Enabled: true, AutoDiscover: true},

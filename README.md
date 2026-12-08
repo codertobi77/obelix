@@ -345,11 +345,14 @@ Most commands that produce structured data accept `--json`. Use `obelix <command
 
 ## Project status
 
-**v0.6.3 — Artifact System & Complete Lifecycle** is the current release on
-this branch. v0.6.0 added the provider-agnostic agent runtime, v0.6.1 the
-isolated development workspace and change tracking, v0.6.2 the controlled
-verification runtime, and v0.6.3 multi-format artifacts plus the executable
-nine-step `idea-to-delivery` lifecycle.
+**v0.6.4 — Security, Integrity & Reliability Hardening** is the current
+release on this branch. v0.6.0 added the provider-agnostic agent runtime,
+v0.6.1 the isolated development workspace and change tracking, v0.6.2 the
+controlled verification runtime, v0.6.3 multi-format artifacts plus the
+executable nine-step `idea-to-delivery` lifecycle, and v0.6.4 makes the
+announced guarantees real: change-set-bound evidence, strict check
+statuses, real cancellation, atomic verified exports, trusted project
+commands and fail-closed delivery (schema v10).
 
 The built-in `idea-to-delivery@1.0.0` workflow covers Discovery →
 Specification → Design → Architecture → Development → Quality Assurance →
@@ -361,7 +364,7 @@ deploys automatically; the retrospective is generated from the run's real
 records. The four-step `discovery-to-architecture` built-in remains the
 default and is unchanged.
 
-Known limitations, current as of v0.6.3:
+Known limitations, current as of v0.6.4:
 
 - The workspace and agent are **not** a security sandbox: the agent keeps the
   operating-system permissions of the ΦBelix process.
@@ -371,8 +374,13 @@ Known limitations, current as of v0.6.3:
 - No automatic deployment, publishing, or workflow marketplace.
 - Delivery writes a release manifest; it does not build or ship a release.
 - Execution requires a Unix-like OS; run locking is unavailable elsewhere.
-- No graceful in-process Ctrl-C shutdown during a step; interruption recovery
-  is supported instead.
+- Ctrl-C/SIGTERM cancel the running agent process group on Unix. A
+  descendant that creates its own session escapes that guarantee, and
+  non-Unix platforms only kill the direct child.
+- Verification commands are trusted code execution: commands from a
+  project config run only when the global config sets
+  verification.trust_project_commands. Approved commands keep the
+  permissions of the ΦBelix process; there is no sandbox.
 
 No roadmap or future release dates are published in this repository. Planned or experimental work is not part of the released surface until it appears in a release.
 

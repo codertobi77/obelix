@@ -189,6 +189,13 @@ non-negotiable engine work. The closed set is:
 | `delivery` | Delivery | Refuses to proceed unless QA and Security recorded a passing verification, then writes a deterministic `release-manifest` (JSON) and `release-notes` (Markdown). A human approval is still required; nothing is deployed automatically. |
 | `retrospective` | Retrospective | Builds a `retrospective-data` artifact from tasks, attempts, change sets, verifications and approvals and hands it to the agent as authoritative data, so no metric is invented. |
 
+Verification statuses are strict: only passed satisfies a required check.
+skipped, blocked, error and not_applicable are all non-passing, and the
+go-build/go-test/go-vet presets stay visible as not_applicable in non-Go
+projects instead of disappearing. Pre-agent campaigns never satisfy the
+delivery gate, which requires post-agent QA and Security evidence bound
+to the exact current change set.
+
 The built-in `idea-to-delivery@1.0.0` wires all nine steps together:
 
 ```

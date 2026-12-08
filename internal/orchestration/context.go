@@ -187,7 +187,7 @@ func BuildContext(in ContextInput) string {
 		b.WriteString("\n## Lifecycle operation data (authoritative)\n\n")
 		b.WriteString("ΦBelix extracted the following from persisted state. Treat it as fact.\n\n")
 		b.WriteString(untrustedOpen + "\n")
-		b.WriteString(sanitizeUntrusted(truncate(in.OperationData, MaxOperationData)))
+		b.WriteString(boundedOperationData(in.OperationData))
 		b.WriteString("\n" + untrustedClose + "\n")
 	}
 
@@ -272,6 +272,17 @@ func sanitizeUntrusted(s string) string {
 	out = strings.ReplaceAll(out, untrustedOpen, "[redacted]")
 	out = strings.ReplaceAll(out, untrustedClose, "[redacted]")
 	return out
+}
+
+// boundedOperationData returns deterministic lifecycle data verbatim
+// when it fits the mission budget. Oversized data is never cut in the
+// middle (which could corrupt JSON or lists): the mission receives an
+// explicit omission notice pointing at the persisted artifacts.
+func boundedOperationData(s string) string {
+	if len(s) <= MaxOperationData {
+		return sanitizeUntrusted(s)
+	}
+	return fmt.Sprintf("[lifecycle operation data omitted: %d bytes exceeded the %d-byte mission budget; consult the persisted lifecycle artifacts of this run for the complete record]", len(s), MaxOperationData)
 }
 
 func truncate(s string, limit int) string {

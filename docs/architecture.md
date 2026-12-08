@@ -359,6 +359,51 @@ nine-step lifecycle executable end to end. See ADR-0013 and ADR-0014.
   working, and runs without a workspace manager, verifier or the new
   operations follow the v0.5.1 path unchanged.
 
+## Hardening (v0.6.4)
+
+An independent audit of v0.6.3 found that several announced guarantees were
+not actually enforced. v0.6.4 closes those gaps without new features:
+
+- **Evidence binding**: every lifecycle verification campaign records its
+  phase (pre_agent, post_agent, manual), the fingerprint of the exact
+  change set it inspected and the development attempt. Delivery requires
+  the latest post-agent QA and Security campaigns bound to the current
+  verified change set, re-verifies the workspace and every artifact hash,
+  and checks blocking findings. A campaign is persisted as passed only
+  after the workspace immutability check and the report write succeed.
+- **Statuses**: passed means really executed and successful. skipped,
+  blocked, error and not_applicable never satisfy a required check.
+  Go presets stay visible as not_applicable in non-Go projects;
+  unsupported dependency manifests block; the secrets checker streams
+  files and blocks unscannable ones.
+- **Cancellation**: the CLI executes under a SIGINT/SIGTERM context
+  threaded to the process runner. On Unix the runner terminates the
+  whole process group (SIGTERM, grace, SIGKILL) and waits for the group
+  to disappear. Descendants that create their own session escape this
+  guarantee; non-Unix fallbacks only kill the direct child.
+- **Exports**: change-set and artifact exports validate sources
+  (regular file, size, SHA-256), refuse symlinks and symlinked or
+  non-empty destinations, stage into a temporary sibling directory
+  verifying hashes while copying, and publish with a rename.
+- **Command trust**: verification commands are code execution by
+  definition. Commands introduced by a project config run only when the
+  global user config sets verification.trust_project_commands; relative
+  executables and shell symlinks are rejected at validation.
+- **Redaction**: declared secret values are masked in persisted
+  verification output and in streamed agent progress, including values
+  split across chunks.
+- **Routing**: frozen agent plans pin provider, executable, fallback and
+  capabilities and are revalidated at execution; the runner never
+  re-routes around a plan. Pre-plan historical runs route on demand and
+  are documented as such.
+- **Recovery**: attempt numbers are consumed by reserved task rows,
+  partial workspace preparations are discarded before the agent runs,
+  and workspace snapshots carry a lifecycle state.
+- **Persistence (schema v10)**: verification phase/fingerprint/attempt
+  columns, change-set after-hash and patch-truncated flag, workspace
+  state. Historical campaigns default to phase manual with an empty
+  fingerprint and remain consultable without satisfying the delivery gate.
+
 ## Orchestration engine
 
 `internal/orchestration` turns a terminal command into a persisted execution:

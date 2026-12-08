@@ -12,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/obelix-agency/obelix/internal/agent"
@@ -423,6 +424,7 @@ func newMasker(values []string) *masker {
 // across chunk boundaries: it holds back a tail of (longest secret - 1)
 // bytes per stream until more input (or Flush) arrives.
 type streamMasker struct {
+	mu       sync.Mutex
 	masker   *masker
 	pending  map[string]string
 	holdback int
@@ -441,6 +443,8 @@ func newStreamMasker(m *masker) *streamMasker {
 }
 
 func (s *streamMasker) Write(stream string, chunk []byte) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s == nil || s.masker == nil || len(s.masker.values) == 0 {
 		return string(chunk)
 	}
@@ -477,6 +481,10 @@ func (s *streamMasker) endsWithSecretPrefix(text string) bool {
 }
 
 func (s *streamMasker) Flush(stream string) string {
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	if s == nil || s.masker == nil {
 		return ""
 	}

@@ -4,6 +4,54 @@ All notable changes to ΦBelix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 semantic versioning.
 
+## 0.6.4 — Security, Integrity & Reliability Hardening
+
+Addresses the independent audit of v0.6.x (verdict BLOCKED). No new product
+features: the guarantees announced in v0.6.x are made real.
+
+### Fixed
+
+- **Evidence freshness (F-01)**: verification campaigns now record phase
+  (pre_agent / post_agent / manual), the exact change-set fingerprint and the
+  development attempt. Delivery requires the latest post-agent QA and
+  Security campaigns bound to the current verified change set; an
+  immutability failure is recorded as a failed campaign, never passed.
+- **Status semantics (F-02)**: new not_applicable status. Dependencies with
+  no manifest is not_applicable, unsupported manifests are blocked, Go
+  presets stay visible instead of being silently dropped, and vacuous
+  checker successes became blocked results.
+- **Cancellation (F-03)**: the CLI runs under a SIGINT/SIGTERM context that
+  reaches the agent process group; termination force-kills the group and
+  waits for it to disappear. Descendants that change session remain outside
+  the guarantee (documented).
+- **Exports (F-04, F-12)**: change-set and artifact exports validate every
+  source (regular file, size, hash), refuse symlinks and symlinked or
+  non-empty destinations, copy into a temporary directory verifying hashes
+  during the copy, and publish atomically. Nothing is overwritten.
+- **Workspace integrity (F-05, F-13)**: verification compares the full
+  workspace tree before/after (new files included); patches carry an
+  explicit truncated flag and copy-mode baselines are hash-checked.
+- **Command trust (F-06)**: verification commands introduced by a project
+  config require trust_project_commands in the global user configuration;
+  relative executables and symlinks to shells are rejected.
+- **Redaction (F-07)**: declared secret values are masked in persisted
+  verification output, and the agent runtime masks secrets split across
+  output chunks.
+- **Secrets scan (F-08)**: streaming scan; binary or over-budget files are
+  blocked instead of silently clean.
+- **Delivery fail-closed (F-09, F-15)**: missing verifier, missing or stale
+  evidence, blocking findings or a tampered artifact refuse delivery with
+  no manifest written; manual verification binds the full change set.
+- **Agent routing (F-10)**: frozen plans pin provider, executable, fallback
+  and capabilities; execution revalidates the plan instead of re-routing.
+- **Workspace recovery (F-11, F-16)**: attempt numbers are reserved by task
+  rows, partial preparations are cleaned up, stream write failures are
+  errors, and agent detection probes run in a temp directory.
+- **Context bounds (F-14)**: oversized lifecycle data is summarised or
+  omitted explicitly, never truncated mid-JSON.
+- **Version (F-17)**: single VERSION file; Makefile, app and default config
+  agree on 0.6.4 (schema v10 is additive).
+
 ## 0.6.3 — Artifact System & Complete Lifecycle
 
 A project can now traverse the nine lifecycle steps and produce a

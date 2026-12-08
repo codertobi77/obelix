@@ -447,3 +447,10 @@ Les deux ensembles sont indissociables : le cycle logiciel complet exige un
 runtime fiable (v0.6.0), un workspace et des Change Sets (v0.6.1), des
 vérifications réelles (v0.6.2), puis les artefacts et l'intégration des neuf
 étapes (v0.6.3). L'ordre d'implémentation suit ces dépendances.
+
+## Addendum v0.6.4
+
+Un audit indépendant de l'implémentation v0.6.0–v0.6.3 a conclu BLOCKED
+(quatre blockers). Les corrections correspondantes sont livrées sur la
+branche fix/v0.6.4-security-integrity-reliability et tracées dans
+docs/audit-v0.6.4-remediation.md (F-01 à F-17 corrigés, F-18 reporté).
