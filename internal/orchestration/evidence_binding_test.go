@@ -178,3 +178,48 @@ func TestRunCheckSuiteImmutabilityFailureIsNotRecordedPassed(t *testing.T) {
 		}
 	}
 }
+
+func TestRunCheckSuiteNewFileIsDetected(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	h.engine.deps.Verifier = verify.New(h.store, core.SystemClock())
+	h.engine.deps.Workspaces = workspace.New("", core.SystemClock())
+	run := mustStart(h, false)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("hello"))
+	script := writeScript(t, t.TempDir(), "create", "printf evil > evil.txt\n")
+	h.cfg.Verification.Commands = []config.VerificationCommand{{
+		Name: "create", Executable: script, WorkingDirectory: "workspace",
+	}}
+	files := []storage.ChangedFile{{
+		Path: "a.txt", Status: storage.ChangeCreated,
+		SHA256: hex.EncodeToString(sum[:]), Size: 5,
+	}}
+	in := verify.Input{
+		Project: h.proj, Store: h.store, RunID: run.ID, TaskID: "tsk_qa",
+		Phase: storage.VerificationPhasePostAgent, Step: "quality_assurance",
+		ProjectRoot: h.projDir, WorkspacePath: dir, Files: files, Cfg: h.cfg,
+		Clock: core.SystemClock(),
+	}
+	checks := []verify.Check{{
+		ID: "create", Type: "command", Required: true,
+		Params: map[string]any{"name": "create"},
+	}}
+	err := h.engine.runCheckSuite(h.proj, run, storage.Task{ID: "tsk_qa", RunID: run.ID},
+		workflow.Step{State: workflow.StateQualityAssurance}, in, checks, "verification", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "modified the workspace") {
+		t.Fatalf("a checker creating a new file must fail the suite, got %v", err)
+	}
+	vers, err := h.store.ListRunVerifications(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range vers {
+		if v.Status == storage.VerificationPassed {
+			t.Fatalf("no passed campaign may be persisted when the tree changed: %+v", v)
+		}
+	}
+}

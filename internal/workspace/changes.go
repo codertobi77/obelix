@@ -114,6 +114,7 @@ func (cs *ChangeSet) buildPatch() string {
 		}
 		if b.Len()+len(change.Patch)+2 > maxChangeSetPatch {
 			truncated = true
+			cs.PatchTruncated = true
 			break
 		}
 		b.WriteString("\n")

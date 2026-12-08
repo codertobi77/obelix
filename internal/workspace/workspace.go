@@ -73,6 +73,7 @@ type FileInfo struct {
 // Snapshot is the deterministic inventory of a tree at one point in time.
 type Snapshot struct {
 	Files  map[string]FileInfo `json:"files"`
+	Dirs   []string            `json:"dirs,omitempty"`
 	Total  int64               `json:"total_bytes"`
 	Status string              `json:"status,omitempty"`
 	Base   string              `json:"base_ref,omitempty"`
@@ -90,6 +91,9 @@ func (s Snapshot) Hash() string {
 	for _, path := range paths {
 		info := s.Files[path]
 		fmt.Fprintf(h, "%s\x00%s\x00%d\x00%s\n", path, info.SHA256, info.Size, info.Mode)
+	}
+	for _, dir := range s.Dirs {
+		fmt.Fprintf(h, "dir\x00%s\n", dir)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -217,6 +221,41 @@ func (m *Manager) Capture(ws *Workspace) (*ChangeSet, error) {
 	return cs, nil
 }
 
+// directoryFindings reports empty directories created or removed
+// relative to the baseline. Directories containing files are already
+// represented by their file changes.
+func directoryFindings(before, after Snapshot) []Finding {
+	baseDirs := map[string]bool{}
+	for _, d := range before.Dirs {
+		baseDirs[d] = true
+	}
+	afterDirs := map[string]bool{}
+	for _, d := range after.Dirs {
+		afterDirs[d] = true
+	}
+	hasFiles := func(files map[string]FileInfo, dir string) bool {
+		prefix := dir + "/"
+		for p := range files {
+			if strings.HasPrefix(p, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	var out []Finding
+	for _, d := range after.Dirs {
+		if !baseDirs[d] && !hasFiles(after.Files, d) {
+			out = append(out, Finding{Kind: "directory", Severity: SeverityInfo, Path: d, Message: "empty directory created (not a file change)"})
+		}
+	}
+	for _, d := range before.Dirs {
+		if !afterDirs[d] && !hasFiles(before.Files, d) {
+			out = append(out, Finding{Kind: "directory", Severity: SeverityInfo, Path: d, Message: "empty directory removed (not a file change)"})
+		}
+	}
+	return out
+}
+
 // capture compares inventories, detects renames by content identity and
 // builds the per-file patches within the configured budget.
 func (m *Manager) capture(ws *Workspace, after Snapshot) (*ChangeSet, error) {
@@ -279,7 +318,13 @@ func (m *Manager) capture(ws *Workspace, after Snapshot) (*ChangeSet, error) {
 	}
 
 	cs.Patch = cs.buildPatch()
+	for _, f := range cs.Files() {
+		if f.Note == "patch truncated" {
+			cs.PatchTruncated = true
+		}
+	}
 	cs.PatchSHA256 = sha256Hex([]byte(cs.Patch))
+	cs.Findings = append(cs.Findings, directoryFindings(ws.Baseline, after)...)
 	cs.Findings = append(cs.Findings, cs.policyFindings()...)
 	return cs, nil
 }
@@ -316,7 +361,12 @@ func (m *Manager) change(ws *Workspace, status, path, previous string, info File
 		if previous != "" {
 			beforePath = previous
 		}
-		before, _ = readBaseline(ws, beforePath)
+		b, err := readBaseline(ws, beforePath)
+		if err != nil {
+			change.Note = "baseline unavailable: " + err.Error()
+			return change
+		}
+		before = b
 	}
 	if isBinary(before) || isBinary(after) {
 		change.Binary = true
@@ -341,7 +391,14 @@ func readBaseline(ws *Workspace, path string) ([]byte, error) {
 		}
 		return []byte(out), nil
 	}
-	return os.ReadFile(filepath.Join(ws.SourceRoot, filepath.FromSlash(path)))
+	data, err := os.ReadFile(filepath.Join(ws.SourceRoot, filepath.FromSlash(path)))
+	if err != nil {
+		return nil, err
+	}
+	if base, ok := ws.Baseline.Files[path]; ok && sha256Hex(data) != base.SHA256 {
+		return nil, fmt.Errorf("source baseline %q changed during execution", path)
+	}
+	return data, nil
 }
 
 // snapshotTree walks a tree, skipping `.git` and `.obelix`, and records a
@@ -390,9 +447,15 @@ func snapshotTree(root string, limits Limits) (Snapshot, error) {
 			return nil
 		}
 		if mode.IsDir() {
+			snap.Dirs = append(snap.Dirs, rel)
 			return nil
 		}
 		if !mode.IsRegular() {
+			count++
+			if count > limits.MaxFiles {
+				return fmt.Errorf("%w: more than %d files", ErrCopyBudget, limits.MaxFiles)
+			}
+			snap.Files[rel] = FileInfo{SHA256: sha256Hex([]byte("special:" + modeString(mode))), Mode: "special", Binary: true}
 			return nil
 		}
 		count++
@@ -517,6 +580,13 @@ func copyFile(source, dest string, mode fs.FileMode) error {
 
 // Verify checks that the workspace still matches the captured change set.
 // A modified or deleted file after capture is a verification failure.
+// SnapshotTree records the current inventory of a tree with the
+// manager's limits. Orchestration uses it to compare a workspace
+// before and after a verification suite.
+func (m *Manager) SnapshotTree(root string) (Snapshot, error) {
+	return snapshotTree(root, m.Limits)
+}
+
 func (m *Manager) Verify(path string, files []storage.ChangedFile) error {
 	snap, err := snapshotTree(path, m.Limits)
 	if err != nil {

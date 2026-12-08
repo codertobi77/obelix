@@ -159,12 +159,16 @@ func (e *Engine) latestChangeContext(runID string) (change *storage.ChangeSet, w
 //  3. for a passing report, save the report artifact first, then
 //     persist the campaign; a persistence failure aborts the step.
 func (e *Engine) runCheckSuite(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, step workflow.Step, in verify.Input, checks []verify.Check, kind string, ws *workspace.Workspace, change *capturedChange) error {
+	beforeWS, beforeProj, err := e.snapshotVerificationTrees(in, checks)
+	if err != nil {
+		return err
+	}
 	report, err := e.deps.Verifier.Execute(e.executionContext(), in, checks)
 	if err != nil {
 		return fmt.Errorf("verification could not be executed: %w", err)
 	}
 
-	if immutErr := e.checkWorkspaceUnchanged(in); immutErr != nil {
+	if immutErr := e.checkWorkspaceUnchanged(in, beforeWS, beforeProj); immutErr != nil {
 		report.AddResult(verify.Result{
 			CheckID: "workspace_immutability", Type: "integrity", Required: true,
 			Status: verify.Failed, Summary: "workspace changed during verification",
@@ -196,14 +200,79 @@ func (e *Engine) runCheckSuite(proj *storage.Project, run *storage.WorkflowRun, 
 
 // checkWorkspaceUnchanged re-verifies the captured changed files after
 // a suite ran. A suite that mutated them invalidates its own report.
-func (e *Engine) checkWorkspaceUnchanged(in verify.Input) error {
-	if in.WorkspacePath == "" || len(in.Files) == 0 {
+func (e *Engine) checkWorkspaceUnchanged(in verify.Input, beforeWS, beforeProj *workspace.Snapshot) error {
+	if e.deps.Workspaces == nil {
+		if in.WorkspacePath != "" {
+			return errors.New("workspace manager is not configured")
+		}
 		return nil
 	}
-	if e.deps.Workspaces == nil {
-		return errors.New("workspace manager is not configured")
+	if beforeWS != nil {
+		after, err := e.deps.Workspaces.SnapshotTree(in.WorkspacePath)
+		if err != nil {
+			return fmt.Errorf("re-snapshot workspace: %w", err)
+		}
+		if after.Hash() != beforeWS.Hash() {
+			return errors.New("workspace tree changed during verification")
+		}
 	}
-	return e.deps.Workspaces.Verify(in.WorkspacePath, in.Files)
+	if beforeProj != nil {
+		after, err := e.deps.Workspaces.SnapshotTree(in.ProjectRoot)
+		if err != nil {
+			return fmt.Errorf("re-snapshot project: %w", err)
+		}
+		if after.Hash() != beforeProj.Hash() {
+			return errors.New("project tree changed during verification")
+		}
+	}
+	if in.WorkspacePath != "" && len(in.Files) > 0 {
+		return e.deps.Workspaces.Verify(in.WorkspacePath, in.Files)
+	}
+	return nil
+}
+
+// snapshotVerificationTrees inventories the trees a suite could mutate
+// before it runs: the isolated workspace always, and the project root
+// when a command in the suite is configured to run there.
+func (e *Engine) snapshotVerificationTrees(in verify.Input, checks []verify.Check) (*workspace.Snapshot, *workspace.Snapshot, error) {
+	var wsSnap, projSnap *workspace.Snapshot
+	if in.WorkspacePath != "" {
+		if e.deps.Workspaces == nil {
+			return nil, nil, errors.New("workspace manager is not configured")
+		}
+		snap, err := e.deps.Workspaces.SnapshotTree(in.WorkspacePath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("snapshot workspace: %w", err)
+		}
+		wsSnap = &snap
+	}
+	if in.ProjectRoot != "" && in.ProjectRoot != in.WorkspacePath && suiteUsesProjectDir(in, checks) {
+		if e.deps.Workspaces == nil {
+			return nil, nil, errors.New("workspace manager is not configured")
+		}
+		snap, err := e.deps.Workspaces.SnapshotTree(in.ProjectRoot)
+		if err != nil {
+			return nil, nil, fmt.Errorf("snapshot project: %w", err)
+		}
+		projSnap = &snap
+	}
+	return wsSnap, projSnap, nil
+}
+
+func suiteUsesProjectDir(in verify.Input, checks []verify.Check) bool {
+	if in.Cfg == nil {
+		return false
+	}
+	for _, c := range checks {
+		if c.Type != "command" {
+			continue
+		}
+		name, _ := c.Params["name"].(string)
+		if cmd, ok := in.Cfg.VerificationCommand(in.ProjectRoot, name); ok && cmd.WorkingDirectory == "project" {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) saveReportArtifact(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, step workflow.Step, in verify.Input, report *verify.Report, kind string) error {

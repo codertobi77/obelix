@@ -12,6 +12,7 @@ import (
 	"github.com/obelix-agency/obelix/internal/storage"
 	"github.com/obelix-agency/obelix/internal/verify"
 	"github.com/obelix-agency/obelix/internal/workflow"
+	"github.com/obelix-agency/obelix/internal/workspace"
 )
 
 func TestWithinScope(t *testing.T) {
@@ -72,6 +73,7 @@ func TestPreAgentChecksBlockBeforeTheAgent(t *testing.T) {
 		}}
 	})
 	h.engine.deps.Verifier = verify.New(h.store, core.SystemClock())
+	h.engine.deps.Workspaces = workspace.New("", core.SystemClock())
 
 	run, err := h.engine.Start(h.proj, "goal", false)
 	if err != nil {
