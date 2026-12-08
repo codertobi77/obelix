@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/obelix-agency/obelix/internal/config"
 	"github.com/obelix-agency/obelix/internal/core"
@@ -110,17 +109,13 @@ func TestEnsurePriorVerificationsBlocksAndPasses(t *testing.T) {
 	h := newHarness(t, successScript, nil)
 	h.engine.deps.Verifier = verify.New(h.store, core.SystemClock())
 	run := mustStart(h, false)
+	cs := seedBoundChangeSet(t, h, run.ID, "chs_bound", "att_dev")
 
 	if err := h.engine.ensurePriorVerifications(run); err == nil || !strings.Contains(err.Error(), "quality_assurance") {
 		t.Fatalf("delivery without verified QA must be blocked, got %v", err)
 	}
 	for _, step := range []string{workflow.OperationQualityAssurance, workflow.OperationSecurityReview} {
-		if err := h.store.CreateVerificationRun(storage.VerificationRun{
-			ID: core.NewID("ver"), ProjectID: h.proj.ID, RunID: run.ID, Step: step,
-			Status: storage.VerificationPassed, Checks: 1, CreatedAt: core.FormatTime(time.Now()),
-		}, nil); err != nil {
-			t.Fatal(err)
-		}
+		insertBoundCampaign(t, h, run.ID, step, cs, storage.VerificationPassed)
 	}
 	if err := h.engine.ensurePriorVerifications(run); err != nil {
 		t.Fatalf("delivery with verified QA and security must pass: %v", err)
@@ -131,13 +126,9 @@ func TestPrepareDeliveryWritesManifestAndNotes(t *testing.T) {
 	h := newHarness(t, successScript, nil)
 	h.engine.deps.Verifier = verify.New(h.store, core.SystemClock())
 	run := mustStart(h, false)
+	cs := seedBoundChangeSet(t, h, run.ID, "chs_bound", "att_dev")
 	for _, step := range []string{workflow.OperationQualityAssurance, workflow.OperationSecurityReview} {
-		if err := h.store.CreateVerificationRun(storage.VerificationRun{
-			ID: core.NewID("ver"), ProjectID: h.proj.ID, RunID: run.ID, Step: step,
-			Status: storage.VerificationPassed, Checks: 1, CreatedAt: core.FormatTime(time.Now()),
-		}, nil); err != nil {
-			t.Fatal(err)
-		}
+		insertBoundCampaign(t, h, run.ID, step, cs, storage.VerificationPassed)
 	}
 	step := workflow.Step{State: workflow.StateDelivery}
 	task := storage.Task{ID: "tsk_delivery", RunID: run.ID}

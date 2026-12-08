@@ -14,21 +14,33 @@ const (
 	VerificationError   = "error"
 )
 
+// Verification phases. Only a post_agent campaign can satisfy the
+// delivery gate; pre_agent and manual campaigns are evidence of a
+// different kind and are never promoted.
+const (
+	VerificationPhasePreAgent  = "pre_agent"
+	VerificationPhasePostAgent = "post_agent"
+	VerificationPhaseManual    = "manual"
+)
+
 // VerificationRun is one verification campaign of a step.
 type VerificationRun struct {
-	ID             string `json:"id"`
-	ProjectID      string `json:"project_id"`
-	RunID          string `json:"run_id"`
-	TaskID         string `json:"task_id"`
-	AttemptID      string `json:"attempt_id"`
-	ChangeSetID    string `json:"change_set_id"`
-	Step           string `json:"step"`
-	Status         string `json:"status"`
-	RequiredFailed int    `json:"required_failed"`
-	Checks         int    `json:"checks"`
-	StartedAt      string `json:"started_at"`
-	FinishedAt     string `json:"finished_at"`
-	CreatedAt      string `json:"created_at"`
+	ID                   string `json:"id"`
+	ProjectID            string `json:"project_id"`
+	RunID                string `json:"run_id"`
+	TaskID               string `json:"task_id"`
+	AttemptID            string `json:"attempt_id"`
+	ChangeSetID          string `json:"change_set_id"`
+	ChangeSetHash        string `json:"change_set_hash"`
+	DevelopmentAttemptID string `json:"development_attempt_id"`
+	Phase                string `json:"phase"`
+	Step                 string `json:"step"`
+	Status               string `json:"status"`
+	RequiredFailed       int    `json:"required_failed"`
+	Checks               int    `json:"checks"`
+	StartedAt            string `json:"started_at"`
+	FinishedAt           string `json:"finished_at"`
+	CreatedAt            string `json:"created_at"`
 }
 
 // CheckerResult is the persisted result of one checker.
@@ -55,10 +67,10 @@ type CheckerResult struct {
 func (s *Store) CreateVerificationRun(v VerificationRun, results []CheckerResult) error {
 	insert := func(tx *Store) error {
 		if _, err := tx.db.Exec(`INSERT INTO verification_runs
-				(id, project_id, run_id, task_id, attempt_id, change_set_id, step,
+				(id, project_id, run_id, task_id, attempt_id, change_set_id, change_set_hash, development_attempt_id, phase, step,
 				 status, required_failed, checks, started_at, finished_at, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			v.ID, v.ProjectID, v.RunID, v.TaskID, v.AttemptID, v.ChangeSetID, v.Step,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			v.ID, v.ProjectID, v.RunID, v.TaskID, v.AttemptID, v.ChangeSetID, v.ChangeSetHash, v.DevelopmentAttemptID, v.Phase, v.Step,
 			v.Status, v.RequiredFailed, v.Checks, v.StartedAt, v.FinishedAt, v.CreatedAt); err != nil {
 			return fmt.Errorf("create verification run: %w", err)
 		}
@@ -87,10 +99,10 @@ func (s *Store) CreateVerificationRun(v VerificationRun, results []CheckerResult
 // GetVerificationRun returns one verification campaign.
 func (s *Store) GetVerificationRun(id string) (VerificationRun, error) {
 	var v VerificationRun
-	err := s.db.QueryRow(`SELECT id, project_id, run_id, task_id, attempt_id, change_set_id, step,
+	err := s.db.QueryRow(`SELECT id, project_id, run_id, task_id, attempt_id, change_set_id, change_set_hash, development_attempt_id, phase, step,
 			status, required_failed, checks, started_at, finished_at, created_at
 		FROM verification_runs WHERE id = ?`, id).
-		Scan(&v.ID, &v.ProjectID, &v.RunID, &v.TaskID, &v.AttemptID, &v.ChangeSetID, &v.Step,
+		Scan(&v.ID, &v.ProjectID, &v.RunID, &v.TaskID, &v.AttemptID, &v.ChangeSetID, &v.ChangeSetHash, &v.DevelopmentAttemptID, &v.Phase, &v.Step,
 			&v.Status, &v.RequiredFailed, &v.Checks, &v.StartedAt, &v.FinishedAt, &v.CreatedAt)
 	if isNoRows(err) {
 		return VerificationRun{}, fmt.Errorf("%w: verification %q", ErrNotFound, id)
@@ -103,7 +115,7 @@ func (s *Store) GetVerificationRun(id string) (VerificationRun, error) {
 
 // ListRunVerifications returns the campaigns of a run, oldest first.
 func (s *Store) ListRunVerifications(runID string) ([]VerificationRun, error) {
-	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, change_set_id, step,
+	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, change_set_id, change_set_hash, development_attempt_id, phase, step,
 			status, required_failed, checks, started_at, finished_at, created_at
 		FROM verification_runs WHERE run_id = ? ORDER BY created_at`, runID)
 	if err != nil {
@@ -115,7 +127,7 @@ func (s *Store) ListRunVerifications(runID string) ([]VerificationRun, error) {
 
 // ListProjectVerifications returns the campaigns of a project, newest first.
 func (s *Store) ListProjectVerifications(projectID string) ([]VerificationRun, error) {
-	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, change_set_id, step,
+	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, change_set_id, change_set_hash, development_attempt_id, phase, step,
 			status, required_failed, checks, started_at, finished_at, created_at
 		FROM verification_runs WHERE project_id = ? ORDER BY created_at DESC`, projectID)
 	if err != nil {
@@ -129,7 +141,7 @@ func scanVerificationRuns(rows *sql.Rows) ([]VerificationRun, error) {
 	var out []VerificationRun
 	for rows.Next() {
 		var v VerificationRun
-		if err := rows.Scan(&v.ID, &v.ProjectID, &v.RunID, &v.TaskID, &v.AttemptID, &v.ChangeSetID, &v.Step,
+		if err := rows.Scan(&v.ID, &v.ProjectID, &v.RunID, &v.TaskID, &v.AttemptID, &v.ChangeSetID, &v.ChangeSetHash, &v.DevelopmentAttemptID, &v.Phase, &v.Step,
 			&v.Status, &v.RequiredFailed, &v.Checks, &v.StartedAt, &v.FinishedAt, &v.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan verification run: %w", err)
 		}

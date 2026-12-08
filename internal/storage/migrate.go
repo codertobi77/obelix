@@ -361,6 +361,24 @@ var migrations = []migration{
 			`CREATE INDEX idx_manifestfiles_manifest ON artifact_manifest_files(manifest_id)`,
 		},
 	},
+	{
+		// Version 10 binds verification evidence to the exact change set
+		// it inspected (phase, fingerprint, development attempt) and
+		// records change-set/workspace integrity metadata. Historical
+		// campaigns default to phase 'manual' with an empty fingerprint
+		// so they remain consultable but never satisfy the strict
+		// delivery gate.
+		Version: 10,
+		Stmts: []string{
+			`ALTER TABLE verification_runs ADD COLUMN phase TEXT NOT NULL DEFAULT 'manual'`,
+			`ALTER TABLE verification_runs ADD COLUMN change_set_hash TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE verification_runs ADD COLUMN development_attempt_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE change_sets ADD COLUMN patch_truncated INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE change_sets ADD COLUMN after_hash TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE workspace_snapshots ADD COLUMN state TEXT NOT NULL DEFAULT 'prepared'`,
+			`CREATE INDEX idx_verifications_phase ON verification_runs(run_id, step, phase)`,
+		},
+	},
 }
 
 // Migrate applies all pending migrations in order, each inside a

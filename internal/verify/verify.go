@@ -11,6 +11,8 @@ package verify
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -49,20 +51,23 @@ type Check struct {
 // values: declared environment variables are resolved only by the command
 // runner at execution time.
 type Input struct {
-	Project       *storage.Project
-	Store         *storage.Store
-	RunID         string
-	TaskID        string
-	AttemptID     string
-	ChangeSetID   string
-	Step          string
-	ProjectRoot   string
-	WorkspacePath string
-	WorkspaceMode string
-	ChangeSet     *workspace.ChangeSet
-	Files         []storage.ChangedFile
-	Cfg           *config.Config
-	Clock         core.Clock
+	Project              *storage.Project
+	Store                *storage.Store
+	RunID                string
+	TaskID               string
+	AttemptID            string
+	ChangeSetID          string
+	ChangeSetHash        string
+	DevelopmentAttemptID string
+	Phase                string
+	Step                 string
+	ProjectRoot          string
+	WorkspacePath        string
+	WorkspaceMode        string
+	ChangeSet            *workspace.ChangeSet
+	Files                []storage.ChangedFile
+	Cfg                  *config.Config
+	Clock                core.Clock
 }
 
 // Result is the outcome of one checker.
@@ -94,6 +99,24 @@ type Report struct {
 
 // Passed reports whether every required check passed.
 func (r *Report) Passed() bool { return r != nil && r.Status == Passed }
+
+// AddResult appends one result and recomputes the aggregate outcome.
+func (r *Report) AddResult(res Result) {
+	r.Results = append(r.Results, res)
+	r.RequiredFailed = 0
+	r.Status = Passed
+	for _, x := range r.Results {
+		if !x.Required || x.Status == Passed {
+			continue
+		}
+		r.RequiredFailed++
+		if x.Status == Failed {
+			r.Status = Failed
+		} else if r.Status != Failed {
+			r.Status = Blocked
+		}
+	}
+}
 
 // Failures returns the required results that did not pass.
 func (r *Report) Failures() []Result {
@@ -192,10 +215,24 @@ func New(store *storage.Store, clock core.Clock) *Engine {
 	return &Engine{Registry: Builtins(), Store: store, Clock: clock, OutputLimit: 256 << 10}
 }
 
-// Run executes the checks sequentially. A checker failure is recorded as a
-// result; only an infrastructure failure to persist the campaign is a Go
-// error.
+// Run executes the checks sequentially and persists the campaign. A
+// checker failure is recorded as a result; only an infrastructure
+// failure to persist the campaign is a Go error.
 func (e *Engine) Run(ctx context.Context, in Input, checks []Check) (*Report, error) {
+	report, err := e.Execute(ctx, in, checks)
+	if err != nil || report == nil {
+		return report, err
+	}
+	if err := e.Persist(in, report); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+// Execute runs the checks without persisting them. Callers that must
+// validate additional invariants (such as workspace immutability) before
+// a campaign may be recorded as passed use Execute and Persist directly.
+func (e *Engine) Execute(ctx context.Context, in Input, checks []Check) (*Report, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -227,10 +264,73 @@ func (e *Engine) Run(ctx context.Context, in Input, checks []Check) (*Report, er
 			report.Status = Blocked
 		}
 	}
-	if err := e.persist(in, report); err != nil {
-		return report, err
-	}
 	return report, nil
+}
+
+// Persist records a previously executed campaign.
+func (e *Engine) Persist(in Input, report *Report) error {
+	return e.persist(in, report)
+}
+
+// FingerprintChangeSet computes a stable fingerprint of a persisted
+// change set from its identity, patch/after hashes and per-file rows.
+// Delivery compares this fingerprint against the one recorded by the
+// QA and Security campaigns, so evidence for any other change set (or
+// for the same ID with different content) cannot be reused.
+func FingerprintChangeSet(cs *storage.ChangeSet, files []storage.ChangedFile) string {
+	h := sha256.New()
+	if cs != nil {
+		fmt.Fprintf(h, "id=%s\x00attempt=%s\x00patch=%s\x00after=%s\x00", cs.ID, cs.AttemptID, cs.PatchSHA256, cs.AfterHash)
+	}
+	sorted := append([]storage.ChangedFile(nil), files...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Path != sorted[j].Path {
+			return sorted[i].Path < sorted[j].Path
+		}
+		return sorted[i].PreviousPath < sorted[j].PreviousPath
+	})
+	for _, f := range sorted {
+		fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%d\x00%s\x00%s\n", f.Path, f.PreviousPath, f.Status, f.SHA256, f.Size, f.Mode, f.PreviousSHA256)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ChangeSetFromStored rebuilds the full workspace change set (files,
+// findings and patch) from its persisted rows. Checkers such as
+// delivery must receive this complete view, never a stripped shell.
+func ChangeSetFromStored(cs *storage.ChangeSet, files []storage.ChangedFile, mode string) *workspace.ChangeSet {
+	if cs == nil {
+		return nil
+	}
+	out := &workspace.ChangeSet{
+		WorkspaceID: cs.WorkspaceID, Mode: mode, Patch: cs.Patch, PatchSHA256: cs.PatchSHA256,
+	}
+	for _, f := range files {
+		change := workspace.Change{
+			Path: f.Path, PreviousPath: f.PreviousPath, Status: f.Status, Binary: f.Binary,
+			Mode: f.Mode, Size: f.Size, SHA256: f.SHA256, PreviousSHA256: f.PreviousSHA256,
+			Patch: f.Patch, Note: f.Note,
+		}
+		switch f.Status {
+		case storage.ChangeCreated:
+			out.Added = append(out.Added, change)
+		case storage.ChangeModified:
+			out.Modified = append(out.Modified, change)
+		case storage.ChangeDeleted:
+			out.Deleted = append(out.Deleted, change)
+		case storage.ChangeRenamed:
+			out.Renamed = append(out.Renamed, change)
+		default:
+			out.Modified = append(out.Modified, change)
+		}
+	}
+	if cs.Findings != "" {
+		var findings []workspace.Finding
+		if err := json.Unmarshal([]byte(cs.Findings), &findings); err == nil {
+			out.Findings = findings
+		}
+	}
+	return out
 }
 
 func (e *Engine) runOne(ctx context.Context, in Input, check Check) (res Result) {
@@ -284,19 +384,22 @@ func (e *Engine) persist(in Input, report *Report) error {
 	}
 	now := core.FormatTime(e.Clock())
 	run := storage.VerificationRun{
-		ID:             report.ID,
-		ProjectID:      in.Project.ID,
-		RunID:          in.RunID,
-		TaskID:         in.TaskID,
-		AttemptID:      in.AttemptID,
-		Step:           in.Step,
-		Status:         string(report.Status),
-		RequiredFailed: report.RequiredFailed,
-		Checks:         len(report.Results),
-		ChangeSetID:    in.ChangeSetID,
-		StartedAt:      core.FormatTime(report.StartedAt),
-		FinishedAt:     core.FormatTime(report.FinishedAt),
-		CreatedAt:      now,
+		ID:                   report.ID,
+		ProjectID:            in.Project.ID,
+		RunID:                in.RunID,
+		TaskID:               in.TaskID,
+		AttemptID:            in.AttemptID,
+		Step:                 in.Step,
+		Status:               string(report.Status),
+		RequiredFailed:       report.RequiredFailed,
+		Checks:               len(report.Results),
+		ChangeSetID:          in.ChangeSetID,
+		ChangeSetHash:        in.ChangeSetHash,
+		DevelopmentAttemptID: in.DevelopmentAttemptID,
+		Phase:                in.Phase,
+		StartedAt:            core.FormatTime(report.StartedAt),
+		FinishedAt:           core.FormatTime(report.FinishedAt),
+		CreatedAt:            now,
 	}
 	results := make([]storage.CheckerResult, 0, len(report.Results))
 	for i, res := range report.Results {

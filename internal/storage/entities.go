@@ -171,6 +171,15 @@ const (
 	ChangeSetFailed   = "failed"
 )
 
+// Workspace snapshot lifecycle states.
+const (
+	WorkspaceStatePreparing   = "preparing"
+	WorkspaceStatePrepared    = "prepared"
+	WorkspaceStateCaptured    = "captured"
+	WorkspaceStateFailed      = "failed"
+	WorkspaceStateInterrupted = "interrupted"
+)
+
 // WorkspaceSnapshot is the persisted baseline of one isolated attempt.
 type WorkspaceSnapshot struct {
 	ID            string `json:"id"`
@@ -187,6 +196,7 @@ type WorkspaceSnapshot struct {
 	Files         int    `json:"files"`
 	Bytes         int64  `json:"bytes"`
 	InventoryHash string `json:"inventory_hash"`
+	State         string `json:"state"`
 	CreatedAt     string `json:"created_at"`
 }
 
@@ -194,23 +204,25 @@ type WorkspaceSnapshot struct {
 // patch is bounded text; file content never leaves the workspace except on
 // an explicit export.
 type ChangeSet struct {
-	ID            string `json:"id"`
-	ProjectID     string `json:"project_id"`
-	RunID         string `json:"run_id"`
-	TaskID        string `json:"task_id"`
-	AttemptID     string `json:"attempt_id"`
-	Step          string `json:"step"`
-	WorkspaceID   string `json:"workspace_id"`
-	AgentID       string `json:"agent_id"`
-	Status        string `json:"status"`
-	FilesAdded    int    `json:"files_added"`
-	FilesModified int    `json:"files_modified"`
-	FilesDeleted  int    `json:"files_deleted"`
-	FilesRenamed  int    `json:"files_renamed"`
-	PatchSHA256   string `json:"patch_sha256"`
-	Patch         string `json:"patch"`
-	Findings      string `json:"findings"`
-	CreatedAt     string `json:"created_at"`
+	ID             string `json:"id"`
+	ProjectID      string `json:"project_id"`
+	RunID          string `json:"run_id"`
+	TaskID         string `json:"task_id"`
+	AttemptID      string `json:"attempt_id"`
+	Step           string `json:"step"`
+	WorkspaceID    string `json:"workspace_id"`
+	AgentID        string `json:"agent_id"`
+	Status         string `json:"status"`
+	FilesAdded     int    `json:"files_added"`
+	FilesModified  int    `json:"files_modified"`
+	FilesDeleted   int    `json:"files_deleted"`
+	FilesRenamed   int    `json:"files_renamed"`
+	PatchSHA256    string `json:"patch_sha256"`
+	PatchTruncated bool   `json:"patch_truncated"`
+	AfterHash      string `json:"after_hash"`
+	Patch          string `json:"patch"`
+	Findings       string `json:"findings"`
+	CreatedAt      string `json:"created_at"`
 }
 
 // ChangedFile is one row of a change set.

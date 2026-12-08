@@ -49,9 +49,10 @@ func (e *Engine) saveWorkspace(ws *workspace.Workspace, proj *storage.Project, r
 // persisted identity, the in-memory change set and its file rows (used by
 // the verifier while the workspace still exists).
 type capturedChange struct {
-	ID    string
-	Set   *workspace.ChangeSet
-	Files []storage.ChangedFile
+	ID        string
+	AttemptID string
+	Set       *workspace.ChangeSet
+	Files     []storage.ChangedFile
 }
 
 // captureChangeSet records what the attempt changed, verifies it against
@@ -70,23 +71,25 @@ func (e *Engine) captureChangeSet(proj *storage.Project, run *storage.WorkflowRu
 		return nil, fmt.Errorf("encode findings: %w", err)
 	}
 	record := storage.ChangeSet{
-		ID:            changeSetID,
-		ProjectID:     proj.ID,
-		RunID:         run.ID,
-		TaskID:        task.ID,
-		AttemptID:     attemptID(task),
-		Step:          string(step.State),
-		WorkspaceID:   ws.ID,
-		AgentID:       agentID,
-		Status:        storage.ChangeSetCaptured,
-		FilesAdded:    added,
-		FilesModified: modified,
-		FilesDeleted:  deleted,
-		FilesRenamed:  renamed,
-		PatchSHA256:   cs.PatchSHA256,
-		Patch:         cs.Patch,
-		Findings:      string(findings),
-		CreatedAt:     now,
+		ID:             changeSetID,
+		ProjectID:      proj.ID,
+		RunID:          run.ID,
+		TaskID:         task.ID,
+		AttemptID:      attemptID(task),
+		Step:           string(step.State),
+		WorkspaceID:    ws.ID,
+		AgentID:        agentID,
+		Status:         storage.ChangeSetCaptured,
+		FilesAdded:     added,
+		FilesModified:  modified,
+		FilesDeleted:   deleted,
+		FilesRenamed:   renamed,
+		PatchSHA256:    cs.PatchSHA256,
+		AfterHash:      cs.AfterHash,
+		PatchTruncated: cs.PatchTruncated,
+		Patch:          cs.Patch,
+		Findings:       string(findings),
+		CreatedAt:      now,
 	}
 	files := make([]storage.ChangedFile, 0, len(cs.Files()))
 	for _, change := range cs.Files() {
@@ -131,5 +134,5 @@ func (e *Engine) captureChangeSet(proj *storage.Project, run *storage.WorkflowRu
 			return nil, fmt.Errorf("save change set artifact: %w", err)
 		}
 	}
-	return &capturedChange{ID: changeSetID, Set: cs, Files: files}, nil
+	return &capturedChange{ID: changeSetID, AttemptID: attemptID(task), Set: cs, Files: files}, nil
 }

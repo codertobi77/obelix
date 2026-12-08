@@ -7,12 +7,15 @@ import (
 
 // CreateWorkspaceSnapshot persists the baseline of an isolated attempt.
 func (s *Store) CreateWorkspaceSnapshot(w WorkspaceSnapshot) error {
+	if w.State == "" {
+		w.State = WorkspaceStatePrepared
+	}
 	_, err := s.db.Exec(`INSERT INTO workspace_snapshots
 			(id, project_id, run_id, task_id, attempt_id, step, mode, path,
-			 base_ref, branch, status, files, bytes, inventory_hash, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 base_ref, branch, status, files, bytes, inventory_hash, state, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		w.ID, w.ProjectID, w.RunID, w.TaskID, w.AttemptID, w.Step, w.Mode, w.Path,
-		w.BaseRef, w.Branch, w.Status, w.Files, w.Bytes, w.InventoryHash, w.CreatedAt)
+		w.BaseRef, w.Branch, w.Status, w.Files, w.Bytes, w.InventoryHash, w.State, w.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create workspace snapshot: %w", err)
 	}
@@ -23,10 +26,10 @@ func (s *Store) CreateWorkspaceSnapshot(w WorkspaceSnapshot) error {
 func (s *Store) GetWorkspaceSnapshot(id string) (WorkspaceSnapshot, error) {
 	var w WorkspaceSnapshot
 	err := s.db.QueryRow(`SELECT id, project_id, run_id, task_id, attempt_id, step, mode, path,
-			base_ref, branch, status, files, bytes, inventory_hash, created_at
+			base_ref, branch, status, files, bytes, inventory_hash, state, created_at
 		FROM workspace_snapshots WHERE id = ?`, id).
 		Scan(&w.ID, &w.ProjectID, &w.RunID, &w.TaskID, &w.AttemptID, &w.Step, &w.Mode, &w.Path,
-			&w.BaseRef, &w.Branch, &w.Status, &w.Files, &w.Bytes, &w.InventoryHash, &w.CreatedAt)
+			&w.BaseRef, &w.Branch, &w.Status, &w.Files, &w.Bytes, &w.InventoryHash, &w.State, &w.CreatedAt)
 	if isNoRows(err) {
 		return WorkspaceSnapshot{}, fmt.Errorf("%w: workspace %q", ErrNotFound, id)
 	}
@@ -36,10 +39,22 @@ func (s *Store) GetWorkspaceSnapshot(id string) (WorkspaceSnapshot, error) {
 	return w, nil
 }
 
+// SetWorkspaceState updates the lifecycle state of a workspace snapshot.
+func (s *Store) SetWorkspaceState(id, state string) error {
+	res, err := s.db.Exec(`UPDATE workspace_snapshots SET state = ? WHERE id = ?`, state, id)
+	if err != nil {
+		return fmt.Errorf("update workspace state: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: workspace %q", ErrNotFound, id)
+	}
+	return nil
+}
+
 // ListRunWorkspaces returns the workspaces of a run, oldest first.
 func (s *Store) ListRunWorkspaces(runID string) ([]WorkspaceSnapshot, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, step, mode, path,
-			base_ref, branch, status, files, bytes, inventory_hash, created_at
+			base_ref, branch, status, files, bytes, inventory_hash, state, created_at
 		FROM workspace_snapshots WHERE run_id = ? ORDER BY created_at`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list workspaces: %w", err)
@@ -49,7 +64,7 @@ func (s *Store) ListRunWorkspaces(runID string) ([]WorkspaceSnapshot, error) {
 	for rows.Next() {
 		var w WorkspaceSnapshot
 		if err := rows.Scan(&w.ID, &w.ProjectID, &w.RunID, &w.TaskID, &w.AttemptID, &w.Step, &w.Mode, &w.Path,
-			&w.BaseRef, &w.Branch, &w.Status, &w.Files, &w.Bytes, &w.InventoryHash, &w.CreatedAt); err != nil {
+			&w.BaseRef, &w.Branch, &w.Status, &w.Files, &w.Bytes, &w.InventoryHash, &w.State, &w.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan workspace: %w", err)
 		}
 		out = append(out, w)
@@ -60,14 +75,18 @@ func (s *Store) ListRunWorkspaces(runID string) ([]WorkspaceSnapshot, error) {
 // CreateChangeSet persists a change set and its changed files atomically.
 func (s *Store) CreateChangeSet(c ChangeSet, files []ChangedFile) error {
 	insert := func(tx *Store) error {
+		patchTruncated := 0
+		if c.PatchTruncated {
+			patchTruncated = 1
+		}
 		if _, err := tx.db.Exec(`INSERT INTO change_sets
 				(id, project_id, run_id, task_id, attempt_id, step, workspace_id, agent_id,
 				 status, files_added, files_modified, files_deleted, files_renamed,
-				 patch_sha256, patch, findings, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				 patch_sha256, patch_truncated, after_hash, patch, findings, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			c.ID, c.ProjectID, c.RunID, c.TaskID, c.AttemptID, c.Step, c.WorkspaceID, c.AgentID,
 			c.Status, c.FilesAdded, c.FilesModified, c.FilesDeleted, c.FilesRenamed,
-			c.PatchSHA256, c.Patch, c.Findings, c.CreatedAt); err != nil {
+			c.PatchSHA256, patchTruncated, c.AfterHash, c.Patch, c.Findings, c.CreatedAt); err != nil {
 			return fmt.Errorf("create change set: %w", err)
 		}
 		for _, f := range files {
@@ -95,13 +114,15 @@ func (s *Store) CreateChangeSet(c ChangeSet, files []ChangedFile) error {
 // GetChangeSet returns one change set by ID.
 func (s *Store) GetChangeSet(id string) (ChangeSet, error) {
 	var c ChangeSet
+	var patchTruncated int
 	err := s.db.QueryRow(`SELECT id, project_id, run_id, task_id, attempt_id, step, workspace_id, agent_id,
 			status, files_added, files_modified, files_deleted, files_renamed,
-			patch_sha256, patch, findings, created_at
+			patch_sha256, patch_truncated, after_hash, patch, findings, created_at
 		FROM change_sets WHERE id = ?`, id).
 		Scan(&c.ID, &c.ProjectID, &c.RunID, &c.TaskID, &c.AttemptID, &c.Step, &c.WorkspaceID, &c.AgentID,
 			&c.Status, &c.FilesAdded, &c.FilesModified, &c.FilesDeleted, &c.FilesRenamed,
-			&c.PatchSHA256, &c.Patch, &c.Findings, &c.CreatedAt)
+			&c.PatchSHA256, &patchTruncated, &c.AfterHash, &c.Patch, &c.Findings, &c.CreatedAt)
+	c.PatchTruncated = patchTruncated != 0
 	if isNoRows(err) {
 		return ChangeSet{}, fmt.Errorf("%w: change set %q", ErrNotFound, id)
 	}
@@ -127,7 +148,7 @@ func (s *Store) SetChangeSetStatus(id, status string) error {
 func (s *Store) ListRunChangeSets(runID string) ([]ChangeSet, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, step, workspace_id, agent_id,
 			status, files_added, files_modified, files_deleted, files_renamed,
-			patch_sha256, patch, findings, created_at
+			patch_sha256, patch_truncated, after_hash, patch, findings, created_at
 		FROM change_sets WHERE run_id = ? ORDER BY created_at`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list change sets: %w", err)
@@ -140,7 +161,7 @@ func (s *Store) ListRunChangeSets(runID string) ([]ChangeSet, error) {
 func (s *Store) ListProjectChangeSets(projectID string) ([]ChangeSet, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, step, workspace_id, agent_id,
 			status, files_added, files_modified, files_deleted, files_renamed,
-			patch_sha256, patch, findings, created_at
+			patch_sha256, patch_truncated, after_hash, patch, findings, created_at
 		FROM change_sets WHERE project_id = ? ORDER BY created_at DESC`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list project change sets: %w", err)
@@ -153,11 +174,13 @@ func scanChangeSets(rows *sql.Rows) ([]ChangeSet, error) {
 	var out []ChangeSet
 	for rows.Next() {
 		var c ChangeSet
+		var patchTruncated int
 		if err := rows.Scan(&c.ID, &c.ProjectID, &c.RunID, &c.TaskID, &c.AttemptID, &c.Step, &c.WorkspaceID, &c.AgentID,
 			&c.Status, &c.FilesAdded, &c.FilesModified, &c.FilesDeleted, &c.FilesRenamed,
-			&c.PatchSHA256, &c.Patch, &c.Findings, &c.CreatedAt); err != nil {
+			&c.PatchSHA256, &patchTruncated, &c.AfterHash, &c.Patch, &c.Findings, &c.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan change set: %w", err)
 		}
+		c.PatchTruncated = patchTruncated != 0
 		out = append(out, c)
 	}
 	return out, rows.Err()

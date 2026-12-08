@@ -41,18 +41,19 @@ type Finding struct {
 
 // ChangeSet is the deterministic description of what an attempt changed.
 type ChangeSet struct {
-	WorkspaceID  string    `json:"workspace_id"`
-	Mode         string    `json:"mode"`
-	Path         string    `json:"path"`
-	Added        []Change  `json:"added,omitempty"`
-	Modified     []Change  `json:"modified,omitempty"`
-	Deleted      []Change  `json:"deleted,omitempty"`
-	Renamed      []Change  `json:"renamed,omitempty"`
-	Patch        string    `json:"patch,omitempty"`
-	PatchSHA256  string    `json:"patch_sha256,omitempty"`
-	BaselineHash string    `json:"baseline_hash"`
-	AfterHash    string    `json:"after_hash"`
-	Findings     []Finding `json:"findings,omitempty"`
+	WorkspaceID    string    `json:"workspace_id"`
+	Mode           string    `json:"mode"`
+	Path           string    `json:"path"`
+	Added          []Change  `json:"added,omitempty"`
+	Modified       []Change  `json:"modified,omitempty"`
+	Deleted        []Change  `json:"deleted,omitempty"`
+	Renamed        []Change  `json:"renamed,omitempty"`
+	Patch          string    `json:"patch,omitempty"`
+	PatchSHA256    string    `json:"patch_sha256,omitempty"`
+	PatchTruncated bool      `json:"patch_truncated,omitempty"`
+	BaselineHash   string    `json:"baseline_hash"`
+	AfterHash      string    `json:"after_hash"`
+	Findings       []Finding `json:"findings,omitempty"`
 }
 
 // Files returns every change in a deterministic order.

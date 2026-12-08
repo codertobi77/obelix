@@ -11,7 +11,7 @@ func TestWorkspaceSnapshotRoundTrip(t *testing.T) {
 		ID: "wsp_1", ProjectID: "prj_1", RunID: "run_1", TaskID: "tsk_1",
 		AttemptID: "att_1", Step: "development", Mode: "git-worktree",
 		Path: "/tmp/ws", BaseRef: "abc123", Branch: "main", Status: "clean",
-		Files: 12, Bytes: 4096, InventoryHash: "hash", CreatedAt: "2026-01-01T00:00:00Z",
+		Files: 12, Bytes: 4096, InventoryHash: "hash", State: WorkspaceStatePrepared, CreatedAt: "2026-01-01T00:00:00Z",
 	}
 	if err := store.CreateWorkspaceSnapshot(ws); err != nil {
 		t.Fatalf("CreateWorkspaceSnapshot: %v", err)

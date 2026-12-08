@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/obelix-agency/obelix/internal/artifact"
 	"github.com/obelix-agency/obelix/internal/storage"
+	"github.com/obelix-agency/obelix/internal/verify"
 	"github.com/obelix-agency/obelix/internal/workflow"
 )
 
@@ -148,6 +150,7 @@ func (e *Engine) prepareDelivery(proj *storage.Project, run *storage.WorkflowRun
 	for _, v := range vers {
 		manifest.Verifications = append(manifest.Verifications, releaseVerification{
 			ID: v.ID, Step: v.Step, Status: v.Status, Checks: v.Checks, RequiredFailed: v.RequiredFailed,
+			Phase: v.Phase, ChangeSetID: v.ChangeSetID, ChangeSetHash: v.ChangeSetHash, DevelopmentAttemptID: v.DevelopmentAttemptID,
 		})
 	}
 	encoded, err := json.MarshalIndent(manifest, "", "  ")
@@ -184,27 +187,49 @@ func (e *Engine) prepareDelivery(proj *storage.Project, run *storage.WorkflowRun
 // non-passing verification blocks delivery.
 func (e *Engine) ensurePriorVerifications(run *storage.WorkflowRun) error {
 	if e.deps.Verifier == nil {
-		return nil
+		return errors.New("delivery blocked: verification service is not configured")
 	}
+	cs, wsPath, files, err := e.latestChangeContext(run.ID)
+	if err != nil {
+		return fmt.Errorf("delivery: latest change set: %w", err)
+	}
+	if cs == nil {
+		return errors.New("delivery blocked: no development change set captured for this run")
+	}
+	var problems []string
+	if cs.Status != storage.ChangeSetVerified {
+		problems = append(problems, fmt.Sprintf("latest change set %s is not verified (status %s)", cs.ID, cs.Status))
+	}
+	if len(files) > 0 {
+		if e.deps.Workspaces == nil {
+			problems = append(problems, "workspace manager is not configured")
+		} else if err := e.deps.Workspaces.Verify(wsPath, files); err != nil {
+			problems = append(problems, fmt.Sprintf("latest change set no longer matches its workspace: %v", err))
+		}
+	}
+	wantHash := verify.FingerprintChangeSet(cs, files)
 	vers, err := e.deps.Store.ListRunVerifications(run.ID)
 	if err != nil {
 		return fmt.Errorf("delivery: list verifications: %w", err)
 	}
-	latest := map[string]storage.VerificationRun{}
-	for _, v := range vers {
-		latest[v.Step] = v
-	}
-	var problems []string
 	for _, step := range []string{
 		workflow.OperationQualityAssurance,
 		workflow.OperationSecurityReview,
 	} {
-		v, ok := latest[step]
+		var latest *storage.VerificationRun
+		for i := range vers {
+			if vers[i].Step == step && vers[i].Phase == storage.VerificationPhasePostAgent {
+				v := vers[i]
+				latest = &v
+			}
+		}
 		switch {
-		case !ok:
-			problems = append(problems, step+" has no verification")
-		case v.Status != storage.VerificationPassed:
-			problems = append(problems, fmt.Sprintf("%s verification is %s", step, v.Status))
+		case latest == nil:
+			problems = append(problems, step+" has no post-agent verification")
+		case latest.Status != storage.VerificationPassed:
+			problems = append(problems, fmt.Sprintf("%s verification is %s", step, latest.Status))
+		case latest.ChangeSetID != cs.ID || latest.ChangeSetHash != wantHash || latest.DevelopmentAttemptID != cs.AttemptID:
+			problems = append(problems, step+" verification is bound to a different change set or development attempt")
 		}
 	}
 	if len(problems) > 0 {
@@ -234,11 +259,15 @@ type releaseChange struct {
 }
 
 type releaseVerification struct {
-	ID             string `json:"id"`
-	Step           string `json:"step"`
-	Status         string `json:"status"`
-	Checks         int    `json:"checks"`
-	RequiredFailed int    `json:"required_failed"`
+	ID                   string `json:"id"`
+	Step                 string `json:"step"`
+	Status               string `json:"status"`
+	Checks               int    `json:"checks"`
+	RequiredFailed       int    `json:"required_failed"`
+	Phase                string `json:"phase,omitempty"`
+	ChangeSetID          string `json:"change_set_id,omitempty"`
+	ChangeSetHash        string `json:"change_set_hash,omitempty"`
+	DevelopmentAttemptID string `json:"development_attempt_id,omitempty"`
 }
 
 func renderReleaseNotes(proj *storage.Project, run *storage.WorkflowRun, step workflow.Step, arts []releaseArtifact, sets []releaseChange, vers []releaseVerification, generatedAt string) string {

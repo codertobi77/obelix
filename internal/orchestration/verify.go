@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -12,11 +13,10 @@ import (
 )
 
 // runVerification executes the controlled checks of a step after a
-// successful attempt and before the step may advance. The report is always
-// attached as an artifact; a required failure fails the attempt and no
-// approval can promote it. Verification must be read-only: if a command
-// changed the workspace the captured change set is no longer trustworthy
-// and the step fails rather than recording a stale record.
+// successful attempt and before the step may advance. The report is
+// persisted only after the workspace immutability check passes, so a
+// campaign that let a command mutate the captured tree can never be
+// recorded (or later reused) as a passed verification.
 func (e *Engine) runVerification(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, step workflow.Step, ws *workspace.Workspace, change *capturedChange) error {
 	if e.deps.Verifier == nil {
 		return nil
@@ -37,7 +37,9 @@ func (e *Engine) runVerification(proj *storage.Project, run *storage.WorkflowRun
 		}
 		if cs != nil {
 			in.ChangeSetID = cs.ID
-			in.ChangeSet = verifyChangeSet(cs)
+			in.ChangeSet = verify.ChangeSetFromStored(cs, files, "")
+			in.ChangeSetHash = verify.FingerprintChangeSet(cs, files)
+			in.DevelopmentAttemptID = cs.AttemptID
 			in.WorkspacePath = wsPath
 			in.Files = files
 		}
@@ -45,14 +47,10 @@ func (e *Engine) runVerification(proj *storage.Project, run *storage.WorkflowRun
 	return e.runCheckSuite(proj, run, task, step, in, checks, "verification", ws, change)
 }
 
-// runPreAgentChecks executes the checks a step declares as prerequisites to
-// the agent call (for example build and tests before Quality Assurance is
-// asked to write a report). A required failure fails the attempt before the
-// agent is ever launched, so the report cannot be written on a broken tree.
-//
-// Quality Assurance and Security Review do not run in a fresh Development
-// workspace: they inspect the change set captured by the latest Development
-// attempt. The change set and its workspace are resolved from the run.
+// runPreAgentChecks executes the checks a step declares as prerequisites
+// to the agent call. A required failure fails the attempt before the
+// agent is launched. Pre-agent campaigns are recorded with phase
+// pre_agent and can never satisfy a delivery gate.
 func (e *Engine) runPreAgentChecks(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, step workflow.Step) error {
 	if e.deps.Verifier == nil || e.deps.Cfg == nil {
 		return nil
@@ -71,6 +69,7 @@ func (e *Engine) runPreAgentChecks(proj *storage.Project, run *storage.WorkflowR
 		RunID:       run.ID,
 		TaskID:      task.ID,
 		AttemptID:   attemptID(task),
+		Phase:       storage.VerificationPhasePreAgent,
 		Step:        string(step.State),
 		ProjectRoot: proj.RootPath,
 		Cfg:         e.deps.Cfg,
@@ -80,7 +79,9 @@ func (e *Engine) runPreAgentChecks(proj *storage.Project, run *storage.WorkflowR
 		return fmt.Errorf("pre-agent verification context: %w", err)
 	} else if cs != nil {
 		in.ChangeSetID = cs.ID
-		in.ChangeSet = verifyChangeSet(cs)
+		in.ChangeSet = verify.ChangeSetFromStored(cs, files, "")
+		in.ChangeSetHash = verify.FingerprintChangeSet(cs, files)
+		in.DevelopmentAttemptID = cs.AttemptID
 		in.WorkspacePath = ws
 		in.Files = files
 	}
@@ -88,16 +89,6 @@ func (e *Engine) runPreAgentChecks(proj *storage.Project, run *storage.WorkflowR
 		return fmt.Errorf("pre-agent checks: %w", err)
 	}
 	return nil
-}
-
-// verifyChangeSet rebuilds the part of a workspace change set that the
-// integrity checker needs from its persisted row. The full workspace
-// change set is not stored, but the patch and its hash are.
-func verifyChangeSet(cs *storage.ChangeSet) *workspace.ChangeSet {
-	if cs == nil {
-		return nil
-	}
-	return &workspace.ChangeSet{Patch: cs.Patch, PatchSHA256: cs.PatchSHA256}
 }
 
 // verificationInput builds the input of a post-attempt verification.
@@ -108,6 +99,7 @@ func (e *Engine) verificationInput(proj *storage.Project, run *storage.WorkflowR
 		RunID:       run.ID,
 		TaskID:      task.ID,
 		AttemptID:   attemptID(task),
+		Phase:       storage.VerificationPhasePostAgent,
 		Step:        string(step.State),
 		ProjectRoot: proj.RootPath,
 		Cfg:         e.deps.Cfg,
@@ -121,13 +113,20 @@ func (e *Engine) verificationInput(proj *storage.Project, run *storage.WorkflowR
 		in.ChangeSetID = change.ID
 		in.ChangeSet = change.Set
 		in.Files = change.Files
+		in.DevelopmentAttemptID = change.AttemptID
+		stored := &storage.ChangeSet{
+			ID: change.ID, AttemptID: change.AttemptID,
+			PatchSHA256: change.Set.PatchSHA256, AfterHash: change.Set.AfterHash,
+		}
+		in.ChangeSetHash = verify.FingerprintChangeSet(stored, change.Files)
 	}
 	return in
 }
 
-// latestChangeContext returns the most recent change set of a run with the
-// path of its workspace snapshot. It is used by steps that inspect the work
-// of an earlier Development attempt instead of producing their own.
+// latestChangeContext returns the most recent change set of a run with
+// the path of its workspace snapshot. It is used by steps that inspect
+// the work of an earlier Development attempt instead of producing their
+// own.
 func (e *Engine) latestChangeContext(runID string) (change *storage.ChangeSet, workspacePath string, files []storage.ChangedFile, err error) {
 	sets, err := e.deps.Store.ListRunChangeSets(runID)
 	if err != nil {
@@ -151,40 +150,80 @@ func (e *Engine) latestChangeContext(runID string) (change *storage.ChangeSet, w
 	return nil, "", nil, nil
 }
 
-// runCheckSuite runs and persists one suite, attaches its Markdown report
-// as an artifact, fails on a required failure and re-verifies the workspace
-// after commands so a check cannot silently mutate the captured change set.
+// runCheckSuite executes one suite and records it in an order that can
+// never leave a passed campaign behind a failed invariant:
+//
+//  1. execute the checkers (no persistence yet);
+//  2. verify workspace immutability — on failure the campaign is
+//     recorded as failed, never passed;
+//  3. for a passing report, save the report artifact first, then
+//     persist the campaign; a persistence failure aborts the step.
 func (e *Engine) runCheckSuite(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, step workflow.Step, in verify.Input, checks []verify.Check, kind string, ws *workspace.Workspace, change *capturedChange) error {
-	report, err := e.deps.Verifier.Run(e.executionContext(), in, checks)
+	report, err := e.deps.Verifier.Execute(e.executionContext(), in, checks)
 	if err != nil {
-		return fmt.Errorf("verification could not be recorded: %w", err)
+		return fmt.Errorf("verification could not be executed: %w", err)
 	}
-	if e.deps.Artifacts != nil {
-		if _, err := e.deps.Artifacts.SaveWith(proj, artifact.Options{
-			Kind: kind, SubDir: string(step.State), Content: report.Markdown(string(step.State)), RunID: run.ID,
-			Format: artifact.Markdown,
-			Provenance: artifact.Provenance{
-				Producer: "obelix", Step: string(step.State), TaskID: task.ID,
-				AttemptID: attemptID(task), VerificationID: report.ID,
-				ChangeSetID: in.ChangeSetID, Source: "engine",
-			},
-		}); err != nil {
+
+	if immutErr := e.checkWorkspaceUnchanged(in); immutErr != nil {
+		report.AddResult(verify.Result{
+			CheckID: "workspace_immutability", Type: "integrity", Required: true,
+			Status: verify.Failed, Summary: "workspace changed during verification",
+			Error: immutErr.Error(),
+		})
+		_ = e.deps.Verifier.Persist(in, report)
+		_ = e.saveReportArtifact(proj, run, task, step, in, report, kind)
+		return fmt.Errorf("a verification command modified the workspace: %w", immutErr)
+	}
+
+	if !report.Passed() {
+		if err := e.deps.Verifier.Persist(in, report); err != nil {
+			return fmt.Errorf("verification could not be recorded: %w", err)
+		}
+		if err := e.saveReportArtifact(proj, run, task, step, in, report, kind); err != nil {
 			return fmt.Errorf("save %s artifact: %w", kind, err)
 		}
-	}
-	if !report.Passed() {
 		return fmt.Errorf("%s failed: %s", kind, describeVerificationFailures(report.Failures()))
 	}
-	if in.WorkspacePath != "" && len(in.Files) > 0 {
-		if err := e.deps.Workspaces.Verify(in.WorkspacePath, in.Files); err != nil {
-			return fmt.Errorf("a verification command modified the workspace: %w", err)
-		}
+
+	if err := e.saveReportArtifact(proj, run, task, step, in, report, kind); err != nil {
+		return fmt.Errorf("save %s artifact: %w", kind, err)
+	}
+	if err := e.deps.Verifier.Persist(in, report); err != nil {
+		return fmt.Errorf("verification could not be recorded: %w", err)
 	}
 	return nil
 }
 
-// describeVerificationFailures renders the blocking checks of a report as
-// one bounded error message.
+// checkWorkspaceUnchanged re-verifies the captured changed files after
+// a suite ran. A suite that mutated them invalidates its own report.
+func (e *Engine) checkWorkspaceUnchanged(in verify.Input) error {
+	if in.WorkspacePath == "" || len(in.Files) == 0 {
+		return nil
+	}
+	if e.deps.Workspaces == nil {
+		return errors.New("workspace manager is not configured")
+	}
+	return e.deps.Workspaces.Verify(in.WorkspacePath, in.Files)
+}
+
+func (e *Engine) saveReportArtifact(proj *storage.Project, run *storage.WorkflowRun, task storage.Task, step workflow.Step, in verify.Input, report *verify.Report, kind string) error {
+	if e.deps.Artifacts == nil {
+		return nil
+	}
+	_, err := e.deps.Artifacts.SaveWith(proj, artifact.Options{
+		Kind: kind, SubDir: string(step.State), Content: report.Markdown(string(step.State)), RunID: run.ID,
+		Format: artifact.Markdown,
+		Provenance: artifact.Provenance{
+			Producer: "obelix", Step: string(step.State), TaskID: task.ID,
+			AttemptID: attemptID(task), VerificationID: report.ID,
+			ChangeSetID: in.ChangeSetID, Source: "engine",
+		},
+	})
+	return err
+}
+
+// describeVerificationFailures renders the blocking checks of a report
+// as one bounded error message.
 func describeVerificationFailures(failures []verify.Result) string {
 	parts := make([]string, 0, len(failures))
 	for _, res := range failures {
