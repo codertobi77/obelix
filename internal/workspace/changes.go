@@ -1,8 +1,11 @@
 package workspace
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -226,6 +229,9 @@ func (cs *ChangeSet) SummaryMarkdown(projectID, runID, step string) string {
 // Export writes the patch, a manifest and the changed files under dir. The
 // export is explicit: ΦBelix never merges, commits or pushes it.
 func (cs *ChangeSet) Export(dir string) error {
+	if cs == nil {
+		return fmt.Errorf("export: nil change set")
+	}
 	if strings.TrimSpace(dir) == "" {
 		return fmt.Errorf("export directory is required")
 	}
@@ -233,42 +239,186 @@ func (cs *ChangeSet) Export(dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(base, 0o700); err != nil {
+	if err := checkExportDestination(base); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(base, "patch.diff"), []byte(cs.Patch), 0o600); err != nil {
+	type item struct {
+		change Change
+		source string
+	}
+	var items []item
+	for _, change := range cs.Files() {
+		rel := filepath.FromSlash(change.Path)
+		if !safeRel(rel) {
+			return fmt.Errorf("refusing to export unsafe path %q", change.Path)
+		}
+		source := filepath.Join(cs.Path, rel)
+		if !within(cs.Path, source) {
+			return fmt.Errorf("refusing to export %q outside the workspace", change.Path)
+		}
+		if change.Status == "deleted" {
+			if _, err := os.Lstat(source); err == nil {
+				return fmt.Errorf("export %s: deleted file exists again in the workspace", change.Path)
+			}
+			continue
+		}
+		if change.Mode == "symlink" {
+			return fmt.Errorf("refusing to export symlink %q", change.Path)
+		}
+		info, err := os.Lstat(source)
+		if err != nil {
+			return fmt.Errorf("export %s: %w", change.Path, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to export non-regular file %q", change.Path)
+		}
+		if info.Size() != change.Size {
+			return fmt.Errorf("export %s: size changed since capture (%d bytes, recorded %d)", change.Path, info.Size(), change.Size)
+		}
+		sum, _, err := hashFile(source, info.Size())
+		if err != nil {
+			return fmt.Errorf("export %s: %w", change.Path, err)
+		}
+		if change.SHA256 != "" && sum != change.SHA256 {
+			return fmt.Errorf("export %s: content changed since capture", change.Path)
+		}
+		items = append(items, item{change: change, source: source})
+	}
+
+	parent := filepath.Dir(base)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(parent, ".obelix-export-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+
+	for _, it := range items {
+		target := filepath.Join(tmp, "files", filepath.FromSlash(it.change.Path))
+		if !within(tmp, target) {
+			return fmt.Errorf("refusing to export %q outside the destination", it.change.Path)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		if err := copyVerifiedFile(it.source, target, it.change.SHA256); err != nil {
+			return fmt.Errorf("export %s: %w", it.change.Path, err)
+		}
+	}
+	if err := writeExclusive(filepath.Join(tmp, "patch.diff"), []byte(cs.Patch)); err != nil {
 		return err
 	}
 	manifest, err := json.MarshalIndent(cs, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(base, "manifest.json"), append(manifest, '\n'), 0o600); err != nil {
+	if err := writeExclusive(filepath.Join(tmp, "manifest.json"), append(manifest, '\n')); err != nil {
 		return err
 	}
-	for _, change := range cs.Files() {
-		if change.Status == "deleted" {
+	return publishExportDir(tmp, base)
+}
+
+// checkExportDestination refuses symlinked destination components and
+// a destination that already exists with content.
+func checkExportDestination(base string) error {
+	parts := strings.Split(base, string(filepath.Separator))
+	cur := string(filepath.Separator)
+	for _, part := range parts {
+		if part == "" {
 			continue
 		}
-		rel := filepath.FromSlash(change.Path)
-		if !safeRel(rel) {
-			return fmt.Errorf("refusing to export unsafe path %q", change.Path)
-		}
-		target := filepath.Join(base, "files", rel)
-		if !within(base, target) {
-			return fmt.Errorf("refusing to export %q outside the destination", change.Path)
-		}
-		source := filepath.Join(cs.Path, rel)
-		data, err := os.ReadFile(source)
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
 		if err != nil {
-			return fmt.Errorf("export %s: %w", change.Path, err)
+			break
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing export destination with symlinked component %q", cur)
+		}
+	}
+	info, err := os.Lstat(base)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("export destination %q exists and is not a directory", base)
+	}
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("export destination %q already exists and is not empty", base)
+	}
+	return nil
+}
+
+// publishExportDir atomically renames a completed temporary export
+// into place. An existing empty destination directory is replaced.
+func publishExportDir(tmp, base string) error {
+	if _, err := os.Lstat(base); err == nil {
+		if err := os.Remove(base); err != nil {
 			return err
 		}
-		if err := os.WriteFile(target, data, 0o600); err != nil {
-			return err
-		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(tmp, base); err != nil {
+		_ = os.MkdirAll(base, 0o755)
+		return err
+	}
+	return nil
+}
+
+func writeExclusive(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// copyVerifiedFile streams one regular file to an exclusive
+// destination, recomputing its hash during the copy.
+func copyVerifiedFile(source, target, wantSHA string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("source is not a regular file")
+	}
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(out, h), in); err != nil {
+		out.Close()
+		os.Remove(target)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(target)
+		return err
+	}
+	if wantSHA != "" && hex.EncodeToString(h.Sum(nil)) != wantSHA {
+		os.Remove(target)
+		return fmt.Errorf("content changed during export")
 	}
 	return nil
 }

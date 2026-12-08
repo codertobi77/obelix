@@ -122,6 +122,9 @@ func TestCopyWorkspaceCapturesAndExportsChanges(t *testing.T) {
 		t.Fatal("verify must fail after the workspace changed")
 	}
 
+	// Restore the captured content: export must refuse the tampered
+	// tree, and succeeds again once it matches the capture.
+	write(t, filepath.Join(ws.Path, "a.txt"), "hello\nthere\n")
 	dir := filepath.Join(t.TempDir(), "export")
 	if err := cs.Export(dir); err != nil {
 		t.Fatal(err)

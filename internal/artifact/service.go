@@ -398,14 +398,24 @@ func inventory(dir string) ([]ManifestFile, int64, error) {
 // confined to the project; an existing destination file is never
 // overwritten. Export is explicit and never touches the project itself.
 func (s *Service) Export(proj *storage.Project, artifacts []storage.Artifact, dir string) (string, error) {
+	if proj == nil {
+		return "", fmt.Errorf("export: project is required")
+	}
 	if strings.TrimSpace(dir) == "" {
 		return "", fmt.Errorf("an explicit export directory is required")
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "files"), 0o755); err != nil {
-		return "", fmt.Errorf("create export directory: %w", err)
+	base, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
 	}
-	now := core.FormatTime(s.clock())
-	doc := ManifestDocument{ID: core.NewID("exp"), Name: "export", CreatedAt: now}
+	if err := checkArtifactExportDestination(base); err != nil {
+		return "", err
+	}
+	type item struct {
+		a   storage.Artifact
+		src string
+	}
+	var items []item
 	for _, a := range artifacts {
 		src, err := core.ResolveWithin(proj.RootPath, a.Path)
 		if err != nil {
@@ -414,39 +424,128 @@ func (s *Service) Export(proj *storage.Project, artifacts []storage.Artifact, di
 		if err := s.Verify(proj, a); err != nil {
 			return "", err
 		}
-		dest := filepath.Join(dir, "files", a.ID+"-"+filepath.Base(a.Path))
-		if err := copyExclusive(src, dest); err != nil {
+		items = append(items, item{a: a, src: src})
+	}
+	parent := filepath.Dir(base)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", fmt.Errorf("create export parent: %w", err)
+	}
+	tmp, err := os.MkdirTemp(parent, ".obelix-artifact-export-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	if err := os.MkdirAll(filepath.Join(tmp, "files"), 0o755); err != nil {
+		return "", err
+	}
+	now := core.FormatTime(s.clock())
+	doc := ManifestDocument{ID: core.NewID("exp"), Name: "export", CreatedAt: now}
+	for _, it := range items {
+		dest := filepath.Join(tmp, "files", it.a.ID+"-"+filepath.Base(it.a.Path))
+		if err := copyExclusive(it.src, dest, it.a.SHA256); err != nil {
 			return "", err
 		}
 		doc.Artifacts = append(doc.Artifacts, ManifestRecord{
-			ID: a.ID, Kind: a.Kind, Format: a.Format, MIME: a.MIME,
+			ID: it.a.ID, Kind: it.a.Kind, Format: it.a.Format, MIME: it.a.MIME,
 			Path:   filepath.ToSlash(filepath.Join("files", filepath.Base(dest))),
-			SHA256: a.SHA256, SizeBytes: a.SizeBytes, RunID: a.RunID,
-			Step: a.Step, Provenance: a.Provenance,
+			SHA256: it.a.SHA256, SizeBytes: it.a.SizeBytes, RunID: it.a.RunID,
+			Step: it.a.Step, Provenance: it.a.Provenance,
 		})
 	}
 	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("encode export manifest: %w", err)
 	}
-	manifestPath := filepath.Join(dir, "manifest.json")
-	if err := os.WriteFile(manifestPath, encoded, 0o644); err != nil {
+	manifestPath := filepath.Join(tmp, "manifest.json")
+	mf, err := os.OpenFile(manifestPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
 		return "", fmt.Errorf("write export manifest: %w", err)
 	}
-	return manifestPath, nil
+	if _, err := mf.Write(encoded); err != nil {
+		mf.Close()
+		return "", fmt.Errorf("write export manifest: %w", err)
+	}
+	if err := mf.Close(); err != nil {
+		return "", fmt.Errorf("write export manifest: %w", err)
+	}
+	if err := publishArtifactExportDir(tmp, base); err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "manifest.json"), nil
 }
 
-func copyExclusive(src, dest string) error {
+// checkArtifactExportDestination refuses symlinked destination
+// components and a non-empty existing destination.
+func checkArtifactExportDestination(base string) error {
+	parts := strings.Split(base, string(filepath.Separator))
+	cur := string(filepath.Separator)
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			break
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing export destination with symlinked component %q", cur)
+		}
+	}
+	info, err := os.Lstat(base)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("export destination %q exists and is not a directory", base)
+	}
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("export destination %q already exists and is not empty", base)
+	}
+	return nil
+}
+
+func publishArtifactExportDir(tmp, base string) error {
+	if _, err := os.Lstat(base); err == nil {
+		if err := os.Remove(base); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(tmp, base); err != nil {
+		_ = os.MkdirAll(base, 0o755)
+		return err
+	}
+	return nil
+}
+
+func copyExclusive(src, dest, wantSHA string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("open artifact: %w", err)
 	}
 	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("artifact source is not a regular file")
+	}
 	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return fmt.Errorf("create export file: %w", err)
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(out, h), in); err != nil {
 		out.Close()
 		os.Remove(dest)
 		return fmt.Errorf("copy artifact: %w", err)
@@ -454,6 +553,10 @@ func copyExclusive(src, dest string) error {
 	if err := out.Close(); err != nil {
 		os.Remove(dest)
 		return fmt.Errorf("close export file: %w", err)
+	}
+	if wantSHA != "" && hex.EncodeToString(h.Sum(nil)) != wantSHA {
+		os.Remove(dest)
+		return fmt.Errorf("artifact content changed during export")
 	}
 	return nil
 }
