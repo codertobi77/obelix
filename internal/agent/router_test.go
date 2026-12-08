@@ -174,3 +174,40 @@ func TestRouterPlanRejectsDisabledAgentAfterChange(t *testing.T) {
 		t.Fatal("a plan targeting a disabled agent must be refused on resume")
 	}
 }
+
+func TestRouterPlanDetectsFallbackChange(t *testing.T) {
+	primary := genericSpec("alpha")
+	primary.Default = true
+	primary.FallbackID = "beta"
+	beta := genericSpec("beta")
+	gamma := genericSpec("gamma")
+	reg := testRegistry(t, primary, beta, gamma)
+	router := NewRouter(reg)
+	plan, err := router.Plan([]RouteRequest{{Step: "discovery"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := primary
+	changed.FallbackID = "gamma"
+	reg2 := testRegistry(t, changed, beta, gamma)
+	if err := NewRouter(reg2).ValidatePlan(plan); err == nil || !strings.Contains(err.Error(), "fallback changed") {
+		t.Fatalf("a changed fallback must be refused, got %v", err)
+	}
+}
+
+func TestRouterPlanDetectsExecutableChange(t *testing.T) {
+	spec := genericSpec("alpha")
+	spec.Default = true
+	reg := testRegistry(t, spec)
+	router := NewRouter(reg)
+	plan, err := router.Plan([]RouteRequest{{Step: "discovery"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := spec
+	changed.Executable = "some-other-binary"
+	reg2 := testRegistry(t, changed)
+	if err := NewRouter(reg2).ValidatePlan(plan); err == nil || !strings.Contains(err.Error(), "executable changed") {
+		t.Fatalf("a changed executable must be refused, got %v", err)
+	}
+}

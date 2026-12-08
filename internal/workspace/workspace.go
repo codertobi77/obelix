@@ -148,23 +148,60 @@ func (m *Manager) Prepare(ctx context.Context, proj *storage.Project, runID stri
 	}
 
 	ws := &Workspace{Path: dest, SourceRoot: source, Mode: ModeCopy}
+	// Any failure before the agent runs leaves only a clean baseline
+	// behind, so the partial tree is discarded and the attempt can be
+	// prepared again under a fresh number.
+	cleanup := func(err error) (*Workspace, error) {
+		m.discardTree(ws)
+		return nil, err
+	}
 	if top, ok := gitTopLevel(ctx, source); ok && samePath(top, source) {
 		ws.Mode = ModeGitWorktree
 		if err := prepareWorktree(ctx, ws); err != nil {
-			return nil, err
+			return cleanup(err)
 		}
 	} else if err := copyTree(source, dest, m.Limits); err != nil {
-		return nil, err
+		return cleanup(err)
 	}
 
 	baseline, err := snapshotTree(dest, m.Limits)
 	if err != nil {
-		return nil, err
+		return cleanup(err)
 	}
 	ws.Baseline = baseline
 	ws.BaselineHash = baseline.Hash()
 	ws.ID = core.NewID("wsp")
 	return ws, nil
+}
+
+// discardTree removes a prepared tree that the agent never touched
+// (creation failed partway, or its recording failed). It must only be
+// called before the agent runs or after verifying the tree still
+// matches its baseline: work produced by an agent is never deleted
+// through this path.
+func (m *Manager) discardTree(ws *Workspace) {
+	if ws.Mode == ModeGitWorktree {
+		_, _ = git(context.Background(), ws.SourceRoot, "worktree", "remove", "--force", ws.Path)
+	}
+	_ = os.RemoveAll(ws.Path)
+}
+
+// DiscardPrepared removes a freshly prepared workspace whose tree
+// still matches its baseline exactly. If anything changed, it refuses
+// and leaves the tree in place for explicit recovery.
+func (m *Manager) DiscardPrepared(ws *Workspace) error {
+	if ws == nil {
+		return nil
+	}
+	snap, err := snapshotTree(ws.Path, m.Limits)
+	if err != nil {
+		return err
+	}
+	if snap.Hash() != ws.BaselineHash {
+		return fmt.Errorf("workspace %q no longer matches its baseline; refusing to discard", ws.Path)
+	}
+	m.discardTree(ws)
+	return nil
 }
 
 // prepareWorktree refuses a dirty repository and creates the detached

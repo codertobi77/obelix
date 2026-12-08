@@ -121,6 +121,9 @@ func (e *Engine) captureChangeSet(proj *storage.Project, run *storage.WorkflowRu
 	if err := e.deps.Store.SetChangeSetStatus(changeSetID, status); err != nil {
 		return nil, err
 	}
+	if err := e.deps.Store.SetWorkspaceState(ws.ID, storage.WorkspaceStateCaptured); err != nil {
+		return nil, fmt.Errorf("record workspace state: %w", err)
+	}
 	if e.deps.Artifacts != nil {
 		summary := cs.SummaryMarkdown(proj.ID, run.ID, string(step.State))
 		if _, err := e.deps.Artifacts.SaveWith(proj, artifact.Options{

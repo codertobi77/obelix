@@ -293,3 +293,29 @@ func TestEnsurePriorVerificationsRejectsBlockingFinding(t *testing.T) {
 		t.Fatalf("a blocking finding must refuse delivery, got %v", err)
 	}
 }
+
+func TestNextAttemptNumberCountsReservedTasks(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	run := mustStart(h, false)
+	before, err := h.engine.nextAttemptNumber(run.ID, "discovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A task reserved by an attempt that died before writing an
+	// execution row must still consume its number: the retry must
+	// never reuse the same workspace path.
+	now := core.FormatTime(time.Now())
+	if err := h.store.CreateTask(storage.Task{
+		ID: core.NewID("tsk"), RunID: run.ID, Step: "discovery",
+		Title: "dead attempt", Status: storage.TaskFailed, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := h.engine.nextAttemptNumber(run.ID, "discovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before+1 {
+		t.Fatalf("attempt number must grow after a reserved task: %d -> %d", before, after)
+	}
+}

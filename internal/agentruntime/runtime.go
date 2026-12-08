@@ -56,6 +56,13 @@ type Request struct {
 	// Timeout, when positive and shorter than the agent timeout, bounds
 	// the execution.
 	Timeout time.Duration
+	// Route, when set, is the frozen route from the run's agent plan.
+	// It is revalidated and used as-is: the runner never re-routes
+	// around a frozen plan.
+	Route *agent.Route
+	// RequiredCapabilities must be provided by whichever agent
+	// (primary or declared fallback) actually executes.
+	RequiredCapabilities []string
 }
 
 // Event is one masked output chunk reported while the agent runs.
@@ -159,9 +166,18 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	if r == nil || r.registry == nil {
 		return nil, agent.ErrNoAgentConfigured
 	}
-	route, err := r.Route(req)
-	if err != nil {
-		return nil, err
+	var route agent.Route
+	if req.Route != nil {
+		route = *req.Route
+		if err := r.router.ValidatePlan(agent.Plan{Routes: []agent.Route{route}}); err != nil {
+			return nil, fmt.Errorf("agent plan: %w", err)
+		}
+	} else {
+		var err error
+		route, err = r.Route(req)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return &Result{
@@ -183,6 +199,14 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		Route: route, StartedAt: started,
 	}
 
+	if spec.Disabled {
+		result.Outcome = OutcomeUnavailable
+		result.FinishedAt = time.Now().UTC()
+		result.Duration = result.FinishedAt.Sub(started)
+		result.Error = fmt.Sprintf("agent %q is disabled", spec.ID)
+		return result, fmt.Errorf("%w: %s", ErrUnavailable, result.Error)
+	}
+
 	detection, detectErr := adapter.Detect(ctx)
 	if detectErr != nil && ctx.Err() != nil {
 		return r.finishCancelled(result, ctx.Err())
@@ -198,6 +222,9 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 			return result, fmt.Errorf("%w: %s", ErrUnavailable, result.Error)
 		}
 		fallbackAdapter, fallbackSpec, resolveErr := r.registry.Resolve(route.FallbackID)
+		if resolveErr == nil && fallbackSpec.Disabled {
+			resolveErr = fmt.Errorf("fallback agent %q is disabled", fallbackSpec.ID)
+		}
 		if resolveErr != nil {
 			result.Outcome = OutcomeUnavailable
 			result.Error = fmt.Sprintf("agent %q is unavailable and fallback %q cannot be built: %v", spec.ID, route.FallbackID, resolveErr)
@@ -223,6 +250,23 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		result.Route.AgentID = fallbackSpec.ID
 	} else {
 		result.Detection = detection
+	}
+
+	if len(req.RequiredCapabilities) > 0 {
+		caps := agent.EffectiveCapabilities(chosen.Capabilities(), chosenSpec.Capabilities)
+		var missing []string
+		for _, want := range req.RequiredCapabilities {
+			if !caps.Supports(want) {
+				missing = append(missing, want)
+			}
+		}
+		if len(missing) > 0 {
+			result.Outcome = OutcomeError
+			result.Error = fmt.Sprintf("agent %q does not provide required capabilities: %s", chosenSpec.ID, strings.Join(missing, ", "))
+			result.FinishedAt = time.Now().UTC()
+			result.Duration = result.FinishedAt.Sub(started)
+			return result, errors.New(result.Error)
+		}
 	}
 
 	env, secretValues, err := buildEnv(chosenSpec, req)

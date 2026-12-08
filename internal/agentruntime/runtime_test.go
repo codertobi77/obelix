@@ -213,6 +213,40 @@ func TestRunUsesDeclaredFallback(t *testing.T) {
 	}
 }
 
+func TestRunnerRejectsPlanWithChangedFallback(t *testing.T) {
+	primary := runtimeSpec("primary", "echo", "x")
+	primary.Executable = "obelix-agent-definitely-missing"
+	primary.FallbackID = "fallback"
+	fallback := runtimeSpec("fallback", "echo", "{instruction}")
+	fallback.Default = false
+	other := runtimeSpec("other", "echo", "{instruction}")
+	other.Default = false
+	_, router := runtimeRegistry(t, primary, fallback, other)
+	route, err := router.Route(agent.RouteRequest{Step: "development", AgentID: "primary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedPrimary := primary
+	changedPrimary.FallbackID = "other"
+	runner := New(runtimeRegistry(t, changedPrimary, fallback, other))
+	if _, err := runner.Run(context.Background(), Request{
+		Step: "development", AgentID: "primary", Route: &route, Instruction: "x",
+	}); err == nil || !strings.Contains(err.Error(), "fallback changed") {
+		t.Fatalf("a fallback introduced after the plan must be refused, got %v", err)
+	}
+}
+
+func TestRunnerRefusesMissingRequiredCapability(t *testing.T) {
+	spec := runtimeSpec("fake", "echo", "{instruction}")
+	runner := New(runtimeRegistry(t, spec))
+	res, err := runner.Run(context.Background(), Request{
+		Step: "development", Instruction: "hi", RequiredCapabilities: []string{"no-such-capability"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "does not provide required capabilities") {
+		t.Fatalf("missing capability must be an explicit error, got res=%+v err=%v", res, err)
+	}
+}
+
 func TestRunRefusesUnavailableWithoutFallback(t *testing.T) {
 	spec := runtimeSpec("fake", "echo", "x")
 	spec.Executable = "obelix-agent-definitely-missing"

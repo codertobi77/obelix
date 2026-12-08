@@ -108,6 +108,16 @@ func (g *Generic) Detect(ctx context.Context) (Detection, error) {
 		return Detection{Found: false, Detail: fmt.Sprintf("%q not found in PATH", g.executable)}, nil
 	}
 	det := Detection{Found: true, Path: path}
+	if !g.Capabilities().SupportsVersion {
+		return det, nil
+	}
+	// Probe in a throwaway directory: a --version implementation must
+	// never be able to write into the caller's project by accident.
+	tmpDir, err := os.MkdirTemp("", "obelix-detect-*")
+	if err != nil {
+		return det, nil
+	}
+	defer os.RemoveAll(tmpDir)
 	vctx, cancel := context.WithTimeout(ctx, versionProbeTime)
 	defer cancel()
 	out := process.NewCapWriter(64 << 10)
@@ -115,6 +125,7 @@ func (g *Generic) Detect(ctx context.Context) (Detection, error) {
 		Name:    "agent " + g.name + " version",
 		Path:    path,
 		Args:    []string{"--version"},
+		Dir:     tmpDir,
 		Env:     sanitizedEnv(nil),
 		Timeout: versionProbeTime,
 		Grace:   time.Second,

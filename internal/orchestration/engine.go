@@ -706,7 +706,11 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 			return e.failAttemptReason(proj, run, task, "development workspace: "+err.Error(), nil)
 		}
 		if err := e.saveWorkspace(ws, proj, run, task, step, attemptID); err != nil {
-			return e.failAttemptReason(proj, run, task, "recording workspace: "+err.Error(), nil)
+			reason := "recording workspace: " + err.Error()
+			if derr := e.deps.Workspaces.DiscardPrepared(ws); derr != nil {
+				reason += "; workspace left in place: " + derr.Error()
+			}
+			return e.failAttemptReason(proj, run, task, reason, nil)
 		}
 		workingDir = ws.Path
 	}
@@ -744,11 +748,15 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 		step:       step,
 		attempt:    attemptNumber,
 		agentID:    taskAgentID,
+		route:      route,
 		mission:    mission,
 		workingDir: workingDir,
 		workspace:  ws,
 	})
 	if execErr != nil || res == nil || res.ExitCode != 0 {
+		if ws != nil {
+			_ = e.deps.Store.SetWorkspaceState(ws.ID, storage.WorkspaceStateFailed)
+		}
 		return e.failAttempt(proj, run, task, res, execErr)
 	}
 
@@ -815,6 +823,7 @@ type agentRunInput struct {
 	step       workflow.Step
 	attempt    int
 	agentID    string
+	route      *agent.Route
 	mission    string
 	workingDir string
 	workspace  *workspace.Workspace
@@ -870,6 +879,23 @@ func (e *Engine) nextAttemptNumber(runID, step string) (int, error) {
 			max = a.Attempt
 		}
 	}
+	// A task row is reserved before any side effect of the attempt
+	// (workspace preparation included), so tasks count too: an attempt
+	// that died before its execution row was written must never have
+	// its number (and workspace path) reused by the retry.
+	tasks, err := e.deps.Store.ListTasks(runID)
+	if err != nil {
+		return 0, err
+	}
+	taskCount := 0
+	for _, t := range tasks {
+		if t.Step == step {
+			taskCount++
+		}
+	}
+	if taskCount > max {
+		max = taskCount
+	}
 	return max + 1, nil
 }
 
@@ -903,14 +929,16 @@ func (e *Engine) runAgent(in agentRunInput) (*agent.Result, error) {
 		return nil, err
 	}
 	res, execErr := runner.Run(ctx, agentruntime.Request{
-		RunID:       in.run.ID,
-		TaskID:      in.task.ID,
-		Step:        string(in.step.State),
-		Department:  in.step.Department,
-		AgentID:     in.agentID,
-		Attempt:     in.attempt,
-		Instruction: in.mission,
-		WorkingDir:  in.dir(),
+		RunID:                in.run.ID,
+		TaskID:               in.task.ID,
+		Step:                 string(in.step.State),
+		Department:           in.step.Department,
+		AgentID:              in.agentID,
+		Attempt:              in.attempt,
+		Instruction:          in.mission,
+		WorkingDir:           in.dir(),
+		Route:                in.route,
+		RequiredCapabilities: in.step.RequiredCapabilities,
 	})
 	if res == nil {
 		if execErr == nil {
@@ -956,6 +984,14 @@ func (e *Engine) saveAttempt(in agentRunInput, res *agentruntime.Result) error {
 	if b, err := json.Marshal(res.Detection); err == nil {
 		detectionJSON = string(b)
 	}
+	stdoutPath, err := e.writeAttemptStream(in, "stdout", res.Stdout)
+	if err != nil {
+		return err
+	}
+	stderrPath, err := e.writeAttemptStream(in, "stderr", res.Stderr)
+	if err != nil {
+		return err
+	}
 	return e.createAttempt(storage.ExecutionAttempt{
 		ID:         attemptID(in.task),
 		ProjectID:  in.project.ID,
@@ -970,8 +1006,8 @@ func (e *Engine) saveAttempt(in agentRunInput, res *agentruntime.Result) error {
 		TimedOut:   res.TimedOut,
 		Cancelled:  res.Cancelled,
 		DurationMS: res.Duration.Milliseconds(),
-		StdoutPath: e.writeAttemptStream(in, "stdout", res.Stdout),
-		StderrPath: e.writeAttemptStream(in, "stderr", res.Stderr),
+		StdoutPath: stdoutPath,
+		StderrPath: stderrPath,
 		Error:      res.Error,
 		Route:      routeJSON,
 		Detection:  detectionJSON,
@@ -995,6 +1031,14 @@ func (e *Engine) saveLegacyAttempt(in agentRunInput, res *agent.Result) error {
 		status = agentruntime.OutcomeFailed
 	}
 	finished := e.deps.Clock()
+	stdoutPath, err := e.writeAttemptStream(in, "stdout", res.Stdout)
+	if err != nil {
+		return err
+	}
+	stderrPath, err := e.writeAttemptStream(in, "stderr", res.Stderr)
+	if err != nil {
+		return err
+	}
 	return e.createAttempt(storage.ExecutionAttempt{
 		ID:         attemptID(in.task),
 		ProjectID:  in.project.ID,
@@ -1008,8 +1052,8 @@ func (e *Engine) saveLegacyAttempt(in agentRunInput, res *agent.Result) error {
 		TimedOut:   res.Timeout,
 		Cancelled:  res.Cancelled,
 		DurationMS: res.Duration.Milliseconds(),
-		StdoutPath: e.writeAttemptStream(in, "stdout", res.Stdout),
-		StderrPath: e.writeAttemptStream(in, "stderr", res.Stderr),
+		StdoutPath: stdoutPath,
+		StderrPath: stderrPath,
 		Route:      "{}",
 		Detection:  "{}",
 		StartedAt:  core.FormatTime(finished.Add(-res.Duration)),
@@ -1025,20 +1069,20 @@ func (e *Engine) createAttempt(a storage.ExecutionAttempt) error {
 // writeAttemptStream stores one captured stream outside the project and
 // outside SQLite. An empty content or an unconfigured directory leaves the
 // path empty rather than writing an empty file.
-func (e *Engine) writeAttemptStream(in agentRunInput, stream, content string) string {
+func (e *Engine) writeAttemptStream(in agentRunInput, stream, content string) (string, error) {
 	if e.deps.AttemptsDir == "" || content == "" {
-		return ""
+		return "", nil
 	}
 	dir := filepath.Join(e.deps.AttemptsDir, safeComponent(in.run.ID))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return ""
+		return "", fmt.Errorf("create attempts directory: %w", err)
 	}
 	name := fmt.Sprintf("%s-attempt%d.%s", safeComponent(string(in.step.State)), in.attempt, stream)
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		return ""
+		return "", fmt.Errorf("write %s stream: %w", stream, err)
 	}
-	return path
+	return path, nil
 }
 
 // safeComponent keeps a path segment free of separators and traversal

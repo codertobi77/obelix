@@ -32,13 +32,17 @@ type RouteRequest struct {
 // Route is the deterministic decision for one request, including the
 // declared fallback. It is persisted in the run's frozen agent plan.
 type Route struct {
-	Step         string   `json:"step"`
-	Department   string   `json:"department,omitempty"`
-	AgentID      string   `json:"agent_id"`
-	FallbackID   string   `json:"fallback_id,omitempty"`
-	Required     []string `json:"required,omitempty"`
-	Reason       string   `json:"reason"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	Step               string   `json:"step"`
+	Department         string   `json:"department,omitempty"`
+	AgentID            string   `json:"agent_id"`
+	Provider           string   `json:"provider,omitempty"`
+	Executable         string   `json:"executable,omitempty"`
+	FallbackID         string   `json:"fallback_id,omitempty"`
+	FallbackProvider   string   `json:"fallback_provider,omitempty"`
+	FallbackExecutable string   `json:"fallback_executable,omitempty"`
+	Required           []string `json:"required,omitempty"`
+	Reason             string   `json:"reason"`
+	Capabilities       []string `json:"capabilities,omitempty"`
 }
 
 // Plan is the frozen routing decision of a run. It is computed once at run
@@ -197,9 +201,52 @@ func (r *Router) ValidatePlan(plan Plan) error {
 			if fallback.Disabled {
 				return fmt.Errorf("route plan: fallback agent %q is disabled", route.FallbackID)
 			}
+			if route.FallbackProvider != "" && fallback.Provider != route.FallbackProvider {
+				return fmt.Errorf("route plan: fallback agent %q provider changed (%q -> %q)", route.FallbackID, route.FallbackProvider, fallback.Provider)
+			}
+			if route.FallbackExecutable != "" && fallback.Executable != route.FallbackExecutable {
+				return fmt.Errorf("route plan: fallback agent %q executable changed (%q -> %q)", route.FallbackID, route.FallbackExecutable, fallback.Executable)
+			}
+		}
+		// Plans written before provider/executable pinning have empty
+		// fields; only pinned plans get the strict identity check.
+		if route.Provider != "" {
+			if spec.Provider != route.Provider {
+				return fmt.Errorf("route plan: agent %q provider changed (%q -> %q)", route.AgentID, route.Provider, spec.Provider)
+			}
+			if route.Executable != "" && spec.Executable != route.Executable {
+				return fmt.Errorf("route plan: agent %q executable changed (%q -> %q)", route.AgentID, route.Executable, spec.Executable)
+			}
+			if spec.FallbackID != route.FallbackID {
+				return fmt.Errorf("route plan: agent %q fallback changed (%q -> %q)", route.AgentID, route.FallbackID, spec.FallbackID)
+			}
+			adapter, _, err := r.registry.ResolveWithCapabilities(route.AgentID, route.Required)
+			if err != nil {
+				return fmt.Errorf("route plan: %w", err)
+			}
+			caps := EffectiveCapabilities(adapter.Capabilities(), spec.Capabilities).Names()
+			if !equalStrings(caps, route.Capabilities) {
+				return fmt.Errorf("route plan: agent %q capabilities changed (%v -> %v)", route.AgentID, route.Capabilities, caps)
+			}
 		}
 	}
 	return nil
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	as := append([]string(nil), a...)
+	bs := append([]string(nil), b...)
+	sort.Strings(as)
+	sort.Strings(bs)
+	for i := range as {
+		if as[i] != bs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Router) explicit(req RouteRequest) (Route, error) {
@@ -227,10 +274,18 @@ func (r *Router) build(req RouteRequest, spec Spec, reason string) (Route, error
 		Step:         req.Step,
 		Department:   req.Department,
 		AgentID:      spec.ID,
+		Provider:     spec.Provider,
+		Executable:   spec.Executable,
 		FallbackID:   spec.FallbackID,
 		Required:     append([]string(nil), req.Required...),
 		Reason:       reason,
 		Capabilities: caps.Names(),
+	}
+	if spec.FallbackID != "" {
+		if fb, err := r.registry.Spec(spec.FallbackID); err == nil {
+			route.FallbackProvider = fb.Provider
+			route.FallbackExecutable = fb.Executable
+		}
 	}
 	return route, nil
 }
