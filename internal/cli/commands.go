@@ -193,15 +193,43 @@ func newConfigCmd(a *app.App, out io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Show and validate the effective configuration",
+		Long: "Show and validate the effective configuration.\n\n" +
+			"verification.trust_project_commands and agent.trust_project_agents\n" +
+			"are global-only and default off: they are read exclusively from the\n" +
+			"user configuration, never from a file under the project tree,\n" +
+			"whatever path selected it. The evidence store (storage.*), the\n" +
+			"workspace location, the gstack skill library and the minimum\n" +
+			"approval categories (execution.require_approval_for) are likewise\n" +
+			"selected by the user configuration only. The verification baseline\n" +
+			"(verification.enabled, timeout, presets, auto and pre_agent) is\n" +
+			"global-only as well: a project cannot remove or replace the checks\n" +
+			"that justify a delivery, though it may add checks. Commands and\n" +
+			"agents blocked for lack of global trust, and project attempts to\n" +
+			"change the verification baseline, are listed explicitly.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if a.Cfg() == nil {
 				return fmt.Errorf("configuration not loaded")
 			}
 			redacted := a.Cfg().Redacted()
+			blockedCommands := a.Cfg().BlockedProjectCommands()
+			if blockedCommands == nil {
+				blockedCommands = []string{}
+			}
+			blockedAgents := a.Cfg().BlockedProjectAgents()
+			if blockedAgents == nil {
+				blockedAgents = []string{}
+			}
+			blockedVerification := a.Cfg().BlockedProjectVerificationOverrides()
+			if blockedVerification == nil {
+				blockedVerification = []string{}
+			}
 			if asJSON {
 				return printJSON(out, map[string]any{
-					"config":  redacted,
-					"sources": a.Sources(),
+					"config":                         redacted,
+					"sources":                        a.Sources(),
+					"blocked_project_commands":       blockedCommands,
+					"blocked_project_agents":         blockedAgents,
+					"project_verification_overrides": blockedVerification,
 				})
 			}
 			data, err := yaml.Marshal(redacted)
@@ -212,6 +240,18 @@ func newConfigCmd(a *app.App, out io.Writer) *cobra.Command {
 			fmt.Fprintln(out, "sources:")
 			for _, s := range a.Sources() {
 				fmt.Fprintf(out, "  - %s\n", s)
+			}
+			if len(blockedCommands) > 0 || len(blockedAgents) > 0 || len(blockedVerification) > 0 {
+				fmt.Fprintln(out, "blocked without global trust (project layer cannot authorize itself):")
+				for _, name := range blockedCommands {
+					fmt.Fprintf(out, "  - verification command %q: set verification.trust_project_commands: true in the global user configuration\n", name)
+				}
+				for _, name := range blockedAgents {
+					fmt.Fprintf(out, "  - agent %q: set agent.trust_project_agents: true in the global user configuration\n", name)
+				}
+				for _, field := range blockedVerification {
+					fmt.Fprintf(out, "  - verification field %q: trusted baseline kept; additive checks (if any) still run\n", field)
+				}
 			}
 			return nil
 		},

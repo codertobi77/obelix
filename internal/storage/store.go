@@ -18,6 +18,24 @@ import (
 // ErrNotFound is returned by lookups when the requested row does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrUntrustedSchemaObject is returned when a database used as the
+// evidence store contains triggers or views beyond the one trigger the
+// ΦBelix schema itself creates. A preloaded copy of the database —
+// including one planted at the trusted path by copying a
+// repository-controlled file — must never be able to fabricate evidence
+// rows through triggers, so such a database is refused outright.
+var ErrUntrustedSchemaObject = errors.New("database contains untrusted schema objects and cannot be used as the evidence store")
+
+// expectedTriggerSQL is the whitespace-normalized definition of the only
+// trigger the ΦBelix schema creates (migration v2, the maintained event
+// counter). Any other trigger, or a same-named trigger with a different
+// body, means the database was not produced solely by ΦBelix.
+const expectedTriggerSQL = "CREATE TRIGGER events_count_insert AFTER INSERT ON events BEGIN UPDATE stats SET value = value + 1 WHERE key = 'events'; END"
+
+func normalizeSQL(sql string) string {
+	return strings.TrimSuffix(strings.Join(strings.Fields(sql), " "), ";")
+}
+
 // Store wraps the SQLite database holding ΦBelix state.
 type Store struct {
 	db   dbtx    // current execution surface: the pool, or the active transaction
@@ -46,7 +64,37 @@ func Open(path string) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
 	}
+	if err := checkSchemaObjects(pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
 	return &Store{db: pool, base: pool, path: path}, nil
+}
+
+// checkSchemaObjects refuses a database carrying triggers or views other
+// than the schema's own maintained-counter trigger. It runs at Open —
+// before any migration or evidence write — so a preloaded database is
+// rejected even if it sits at the trusted storage path.
+func checkSchemaObjects(db *sql.DB) error {
+	rows, err := db.Query(`SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master WHERE type IN ('trigger', 'view')`)
+	if err != nil {
+		return fmt.Errorf("inspect database schema objects: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var typ, name, tbl, sqlText string
+		if err := rows.Scan(&typ, &name, &tbl, &sqlText); err != nil {
+			return fmt.Errorf("inspect database schema objects: %w", err)
+		}
+		if typ == "trigger" && name == "events_count_insert" && tbl == "events" && normalizeSQL(sqlText) == expectedTriggerSQL {
+			continue
+		}
+		return fmt.Errorf("%w: %s %q on %q", ErrUntrustedSchemaObject, typ, name, tbl)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("inspect database schema objects: %w", err)
+	}
+	return nil
 }
 
 // Close closes the underlying database. Transaction-bound stores inherit

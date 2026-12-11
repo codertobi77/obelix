@@ -99,7 +99,7 @@ No server, background daemon, Docker container, or database service is required.
 ΦBelix is distributed as source. Prebuilt binaries and package-manager packages are not published, so build it locally:
 
 ```sh
-git clone --branch v0.5.1 https://github.com/codertobi77/obelix.git
+git clone https://github.com/codertobi77/obelix.git
 cd obelix
 make build
 ./bin/obelix version
@@ -273,6 +273,28 @@ Configuration is layered by increasing precedence:
 2. global file, `~/.obelix/config.yaml` (or `--config <path>`);
 3. project file, the nearest `.obelix/config.yaml` walking up from the working directory.
 
+An external `--config <path>` replaces layer 2. A `--config` file that
+lives under the project tree is the *project* layer (layer 3), whatever
+its name; the default global file stays loaded underneath it, and no
+file is applied twice. A project file discovered or selected this way
+can never grant the two global-only trusts described below.
+
+The same trusted-layer rule covers the fields that select where ΦBelix
+keeps its authority: `storage.path`/`storage.driver` (the evidence
+database), `workspace.path`, the `gstack` block (the skill library is
+never auto-discovered inside the audited repository), and the minimum
+set of `execution.require_approval_for` (a project may add approval
+categories, never remove the trusted ones). Set those in the global
+user configuration; a project file declaring them has no effect on
+them. Note that a database carrying triggers or views beyond ΦBelix's
+own schema is refused as an evidence store (a user-created view must be
+dropped before ΦBelix can use the database again), while a database
+preloaded with forged rows but no extra schema object is not detected:
+protecting the store from someone who can already write to your home
+directory is outside the repository boundary. Finding severities are
+fail-closed: only `info` and `warning` are non-blocking; any other
+severity blocks delivery.
+
 Files are decoded with known-field checking, so a typo fails with the file and line. `obelix config` prints the effective configuration with secrets masked.
 
 ### External agent
@@ -345,14 +367,18 @@ Most commands that produce structured data accept `--json`. Use `obelix <command
 
 ## Project status
 
-**v0.6.4 — Security, Integrity & Reliability Hardening** is the current
-release on this branch. v0.6.0 added the provider-agnostic agent runtime,
+**v0.6.5 — Configuration Provenance & Execution Trust Boundary** is the
+current candidate on this branch (v0.6.4 remains the previous candidate). v0.6.0 added the provider-agnostic agent runtime,
 v0.6.1 the isolated development workspace and change tracking, v0.6.2 the
 controlled verification runtime, v0.6.3 multi-format artifacts plus the
 executable nine-step `idea-to-delivery` lifecycle, and v0.6.4 makes the
 announced guarantees real: change-set-bound evidence, strict check
 statuses, real cancellation, atomic verified exports, trusted project
-commands and fail-closed delivery (schema v10).
+commands and fail-closed delivery (schema v10). An independent re-audit
+then showed a project's own config could still grant itself that trust
+and impose an agent executable; v0.6.5 makes trust provenance come
+exclusively from the global configuration, for verification commands
+and for agents alike. There is no schema change in v0.6.5.
 
 The built-in `idea-to-delivery@1.0.0` workflow covers Discovery →
 Specification → Design → Architecture → Development → Quality Assurance →
@@ -364,7 +390,7 @@ deploys automatically; the retrospective is generated from the run's real
 records. The four-step `discovery-to-architecture` built-in remains the
 default and is unchanged.
 
-Known limitations, current as of v0.6.4:
+Known limitations, current as of v0.6.5:
 
 - The workspace and agent are **not** a security sandbox: the agent keeps the
   operating-system permissions of the ΦBelix process.
@@ -377,10 +403,20 @@ Known limitations, current as of v0.6.4:
 - Ctrl-C/SIGTERM cancel the running agent process group on Unix. A
   descendant that creates its own session escapes that guarantee, and
   non-Unix platforms only kill the direct child.
-- Verification commands are trusted code execution: commands from a
-  project config run only when the global config sets
-  verification.trust_project_commands. Approved commands keep the
-  permissions of the ΦBelix process; there is no sandbox.
+- Verification commands and agents are trusted code execution: what a
+  project config declares runs only when the *global* config trusts it
+  (`verification.trust_project_commands` for checks,
+  `agent.trust_project_agents` for agent executables). Both flags are
+  **global-only**: they are read exclusively from the user/global layer
+  and are default-off. A repository file can never grant itself either
+  trust, whatever its name or location: a config under the project tree
+  keeps project provenance when discovered, when selected explicitly
+  with `--config`, through `..`, a subdirectory, a copy, a symlink
+  (including a symlink selected from outside the repository) or a hard
+  link. Naming a project file with `--config` selects the project
+  layer and keeps the default global layer loaded; selecting an
+  external file replaces the global layer, as before. Approved code
+  keeps the permissions of the ΦBelix process; there is no sandbox.
 
 No roadmap or future release dates are published in this repository. Planned or experimental work is not part of the released surface until it appears in a release.
 

@@ -66,7 +66,7 @@ func (s *Store) ListApprovals(projectID string) ([]Approval, error) {
 		q += ` WHERE project_id = ?`
 		args = append(args, projectID)
 	}
-	q += ` ORDER BY created_at DESC`
+	q += ` ORDER BY ` + timeOrder("created_at", true, "id")
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list approvals: %w", err)

@@ -117,7 +117,7 @@ func (s *Store) GetVerificationRun(id string) (VerificationRun, error) {
 func (s *Store) ListRunVerifications(runID string) ([]VerificationRun, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, change_set_id, change_set_hash, development_attempt_id, phase, step,
 			status, required_failed, checks, started_at, finished_at, created_at
-		FROM verification_runs WHERE run_id = ? ORDER BY created_at`, runID)
+		FROM verification_runs WHERE run_id = ? ORDER BY `+timeOrder("created_at", false, "id"), runID)
 	if err != nil {
 		return nil, fmt.Errorf("list verifications: %w", err)
 	}
@@ -129,7 +129,7 @@ func (s *Store) ListRunVerifications(runID string) ([]VerificationRun, error) {
 func (s *Store) ListProjectVerifications(projectID string) ([]VerificationRun, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, change_set_id, change_set_hash, development_attempt_id, phase, step,
 			status, required_failed, checks, started_at, finished_at, created_at
-		FROM verification_runs WHERE project_id = ? ORDER BY created_at DESC`, projectID)
+		FROM verification_runs WHERE project_id = ? ORDER BY `+timeOrder("created_at", true, "id"), projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list project verifications: %w", err)
 	}
@@ -154,7 +154,7 @@ func scanVerificationRuns(rows *sql.Rows) ([]VerificationRun, error) {
 func (s *Store) ListCheckerResults(verificationID string) ([]CheckerResult, error) {
 	rows, err := s.db.Query(`SELECT id, verification_id, check_id, type, description, required, status,
 			summary, details, duration_ms, exit_code, command, output, error, created_at
-		FROM checker_results WHERE verification_id = ? ORDER BY created_at, check_id`, verificationID)
+		FROM checker_results WHERE verification_id = ? ORDER BY `+timeOrder("created_at", false, "check_id"), verificationID)
 	if err != nil {
 		return nil, fmt.Errorf("list checker results: %w", err)
 	}

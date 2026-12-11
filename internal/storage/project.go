@@ -42,7 +42,7 @@ func (s *Store) TouchProject(id, now string) error {
 // ListProjects returns all registered projects, oldest first.
 func (s *Store) ListProjects() ([]Project, error) {
 	rows, err := s.db.Query(`SELECT id, name, root_path, description, created_at, updated_at
-		FROM projects ORDER BY created_at`)
+		FROM projects ORDER BY ` + timeOrder("created_at", false, "id"))
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
 	}

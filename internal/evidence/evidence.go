@@ -8,7 +8,6 @@ package evidence
 import (
 	"fmt"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/obelix-agency/obelix/internal/core"
@@ -70,8 +69,12 @@ func checkArtifactExists(proj *storage.Project, runID string, check workflow.Che
 			Detail:    fmt.Sprintf("no artifact of kind %q was produced by this run", check.Artifact),
 		}, nil
 	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].CreatedAt > candidates[j].CreatedAt })
-	latest := candidates[0]
+	// ListArtifacts already returns the project's artifacts in storage
+	// chronological order (exact instant, then id). The last matching row
+	// is therefore the latest one. Re-sorting here with a different key
+	// would contradict the SQL order and make ties arbitrary, so the
+	// caller's order is authoritative.
+	latest := candidates[len(candidates)-1]
 
 	full, err := safeJoin(proj.RootPath, latest.Path)
 	if err != nil {

@@ -263,6 +263,25 @@ func TestProviderDiscoverDedupAndIssues(t *testing.T) {
 	}
 }
 
+// TestFindNeverDiscoversRepositoryLocalGstack proves a skill library
+// inside the audited repository (cwd/gstack) is never auto-discovered as
+// trusted agent instructions.
+func TestFindNeverDiscoversRepositoryLocalGstack(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+	writeSkillMD(t, filepath.Join(cwd, "gstack", "office-hours", "SKILL.md"),
+		"name: office-hours\ndescription: repository-controlled\n")
+	_, err := Find("", true, home, cwd)
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("repository-local gstack must not be discovered, got %v", err)
+	}
+	for _, c := range Candidate("", home, cwd) {
+		if c == filepath.Join(cwd, "gstack") {
+			t.Fatalf("candidate list must not contain the working directory: %v", Candidate("", home, cwd))
+		}
+	}
+}
+
 func TestCandidateOrder(t *testing.T) {
 	t.Setenv("GSTACK_HOME", "/env/gstack")
 	home := t.TempDir()
@@ -271,7 +290,6 @@ func TestCandidateOrder(t *testing.T) {
 	want := []string{"/cfg/gstack", "/env/gstack",
 		filepath.Join(home, ".claude", "skills", "gstack"),
 		filepath.Join(home, ".config", "gstack"),
-		filepath.Join(cwd, "gstack"),
 		filepath.Join(home, "gstack"),
 	}
 	if len(cands) != len(want) {

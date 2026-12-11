@@ -30,6 +30,22 @@ type Config struct {
 	// which configuration layer introduced it (global | project).
 	// It is runtime provenance only and is never serialized.
 	verificationOrigins map[string]string
+
+	// Agent provenance, established by Load from the global layer only.
+	// globalAgentSpecs is a snapshot of the registry as the global
+	// configuration (or built-in defaults) defined it, before the
+	// project layer was applied. agentProvenanceLoaded reports that the
+	// snapshot is authoritative; configurations built in code never set
+	// it and keep the historical "trusted composition root" semantics.
+	globalAgentSpecs       []AgentSpec
+	agentProvenanceLoaded  bool
+	trustedAgentIDs        map[string]bool // agent IDs the global layer approved
+	blockedProjectAgents   []string        // project-only agent IDs dropped without trust
+	blockedProjectCommands []string        // project command names blocked without trust
+	// blockedProjectVerificationOverrides records trusted verification
+	// fields the project layer attempted to change. It is runtime
+	// provenance only, never serialized: the effective value is global.
+	blockedProjectVerificationOverrides []string
 }
 
 // App holds identity metadata for the application.
@@ -63,6 +79,15 @@ type Agent struct {
 	// provider/executable/arguments remain valid and define an implicit
 	// agent named "default" when executable is set.
 	Agents []AgentSpec `yaml:"agents" json:"agents"`
+
+	// TrustProjectAgents, set only in the *global* user configuration,
+	// authorizes agent definitions that originate from a project's own
+	// .obelix/config.yaml: a project registry entry, or a project
+	// modification of the legacy executable/arguments. Without it a
+	// repository file alone never selects code for ΦBelix to execute.
+	// It is deliberately distinct from verification.trust_project_commands:
+	// trusting a project's checks does not trust its agent binary.
+	TrustProjectAgents bool `yaml:"trust_project_agents" json:"trust_project_agents"`
 }
 
 // AgentSpec is the configuration of one external agent. No secret value
@@ -151,7 +176,7 @@ type VerificationCommand struct {
 // configs/default.yaml, which is the file written by `obelix init`.
 func Default() *Config {
 	return &Config{
-		App:       App{Name: "ΦBelix", Version: "0.6.4"},
+		App:       App{Name: "ΦBelix", Version: "0.6.5"},
 		Workspace: Workspace{Path: "~/.obelix"},
 		Agent:     Agent{Provider: "generic", Timeout: 1800},
 		Gstack:    Gstack{Enabled: true, AutoDiscover: true},

@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -218,7 +219,12 @@ func New(store *storage.Store, clock core.Clock) *Engine {
 
 // Run executes the checks sequentially and persists the campaign. A
 // checker failure is recorded as a result; only an infrastructure
-// failure to persist the campaign is a Go error.
+// failure to persist the campaign is a Go error. Persistence is part of
+// the contract: when the engine has no store or the input has no
+// project, Run returns the executed report together with
+// ErrPersistenceNotConfigured — the report was run but NOT recorded, and
+// callers must not present it as persisted evidence. Callers that only
+// want an ephemeral report use Execute (which never persists) and say so.
 func (e *Engine) Run(ctx context.Context, in Input, checks []Check) (*Report, error) {
 	report, err := e.Execute(ctx, in, checks)
 	if err != nil || report == nil {
@@ -268,10 +274,20 @@ func (e *Engine) Execute(ctx context.Context, in Input, checks []Check) (*Report
 	return report, nil
 }
 
-// Persist records a previously executed campaign.
+// Persist records a previously executed campaign. It is a required
+// operation, not a best-effort one: a missing store, a missing project
+// or a nil report is an explicit ErrPersistenceNotConfigured error, so
+// no caller can mistake an unrecorded report for persisted evidence.
 func (e *Engine) Persist(in Input, report *Report) error {
 	return e.persist(in, report)
 }
+
+// ErrPersistenceNotConfigured reports that a campaign could not be
+// persisted because the persistence contract was not satisfied (no
+// store, no project, or no report). It is returned, never swallowed:
+// critical paths (verification suites, the manual verify command) fail
+// closed on it instead of proceeding without evidence.
+var ErrPersistenceNotConfigured = errors.New("verification persistence is not configured: store and project are required")
 
 // FingerprintChangeSet computes a stable fingerprint of a persisted
 // change set from its identity, patch/after hashes and per-file rows.
@@ -299,12 +315,28 @@ func FingerprintChangeSet(cs *storage.ChangeSet, files []storage.ChangedFile) st
 // ChangeSetFromStored rebuilds the full workspace change set (files,
 // findings and patch) from its persisted rows. Checkers such as
 // delivery must receive this complete view, never a stripped shell.
+// The baseline inventory hash is not a column of change_sets: it is the
+// workspace snapshot's inventory hash, passed in by callers that loaded
+// the snapshot (see ChangeSetFromStoredWithBaseline).
 func ChangeSetFromStored(cs *storage.ChangeSet, files []storage.ChangedFile, mode string) *workspace.ChangeSet {
+	return ChangeSetFromStoredWithBaseline(cs, files, mode, "")
+}
+
+// ChangeSetFromStoredWithBaseline is ChangeSetFromStored with the
+// baseline inventory hash hydrated from the workspace snapshot row.
+// BaselineHash is the Snapshot.Hash() of the tree before the agent ran
+// (path/sha256/size/mode per file plus directory entries); it is created
+// at workspace Prepare, persisted as workspace_snapshots.inventory_hash,
+// and re-attached here so rebuilt change sets are indistinguishable from
+// freshly captured ones. An empty value means the caller did not load
+// the snapshot; export paths always load it.
+func ChangeSetFromStoredWithBaseline(cs *storage.ChangeSet, files []storage.ChangedFile, mode, baselineHash string) *workspace.ChangeSet {
 	if cs == nil {
 		return nil
 	}
 	out := &workspace.ChangeSet{
 		WorkspaceID: cs.WorkspaceID, Mode: mode, Patch: cs.Patch, PatchSHA256: cs.PatchSHA256,
+		PatchTruncated: cs.PatchTruncated, BaselineHash: baselineHash, AfterHash: cs.AfterHash,
 	}
 	for _, f := range files {
 		change := workspace.Change{
@@ -327,7 +359,25 @@ func ChangeSetFromStored(cs *storage.ChangeSet, files []storage.ChangedFile, mod
 	}
 	if cs.Findings != "" {
 		var findings []workspace.Finding
-		if err := json.Unmarshal([]byte(cs.Findings), &findings); err == nil {
+		if err := json.Unmarshal([]byte(cs.Findings), &findings); err != nil {
+			// The persisted findings are part of the evidence. Dropping
+			// them would let a corrupted row masquerade as a clean change
+			// set, so the corruption itself becomes a blocking finding.
+			out.Findings = append(out.Findings, workspace.Finding{
+				Kind: "corrupted-findings", Severity: workspace.SeverityBlocking,
+				Message: "persisted findings are not valid JSON: " + err.Error(),
+			})
+		} else {
+			// Fail closed on severities this build does not understand
+			// (empty, mis-cased, unknown, or from a future version):
+			// normalize them to blocking instead of letting them be
+			// read as benign downstream.
+			for i := range findings {
+				if !workspace.ValidSeverity(findings[i].Severity) {
+					findings[i].Message = fmt.Sprintf("invalid severity %q: %s", findings[i].Severity, findings[i].Message)
+					findings[i].Severity = workspace.SeverityBlocking
+				}
+			}
 			out.Findings = findings
 		}
 	}
@@ -380,8 +430,8 @@ func (e *Engine) runOne(ctx context.Context, in Input, check Check) (res Result)
 }
 
 func (e *Engine) persist(in Input, report *Report) error {
-	if e.Store == nil || in.Project == nil {
-		return nil
+	if e.Store == nil || in.Project == nil || report == nil {
+		return ErrPersistenceNotConfigured
 	}
 	now := core.FormatTime(e.Clock())
 	run := storage.VerificationRun{
@@ -404,7 +454,10 @@ func (e *Engine) persist(in Input, report *Report) error {
 	}
 	results := make([]storage.CheckerResult, 0, len(report.Results))
 	for i, res := range report.Results {
-		details, _ := json.Marshal(res.Details)
+		details, err := json.Marshal(res.Details)
+		if err != nil {
+			return fmt.Errorf("encode checker %q details: %w", res.CheckID, err)
+		}
 		results = append(results, storage.CheckerResult{
 			ID:             fmt.Sprintf("%s-%03d", report.ID, i),
 			VerificationID: report.ID,

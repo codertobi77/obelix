@@ -29,7 +29,7 @@ func (s *Store) UpdateTask(t Task) error {
 // ListTasks returns the tasks of a run, oldest first.
 func (s *Store) ListTasks(runID string) ([]Task, error) {
 	rows, err := s.db.Query(`SELECT id, run_id, step, department_id, skill_ref, agent_id, title, status, output_ref, attempt_id, created_at, updated_at
-		FROM tasks WHERE run_id = ? ORDER BY created_at`, runID)
+		FROM tasks WHERE run_id = ? ORDER BY `+timeOrder("created_at", false, "id"), runID)
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}

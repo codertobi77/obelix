@@ -198,7 +198,7 @@ func (e *Engine) ensurePriorVerifications(run *storage.WorkflowRun) error {
 	if e.deps.Verifier == nil {
 		return errors.New("delivery blocked: verification service is not configured")
 	}
-	cs, wsPath, files, err := e.latestChangeContext(run.ID)
+	cs, wsPath, _, files, err := e.latestChangeContext(run.ID)
 	if err != nil {
 		return fmt.Errorf("delivery: latest change set: %w", err)
 	}
@@ -211,10 +211,16 @@ func (e *Engine) ensurePriorVerifications(run *storage.WorkflowRun) error {
 	}
 	var findings []workspace.Finding
 	if cs.Findings != "" {
-		_ = json.Unmarshal([]byte(cs.Findings), &findings)
+		// Findings are the persisted policy evidence of the change set.
+		// Unreadable findings must block delivery, never be treated as
+		// "no finding": a corrupted row could otherwise hide a blocking
+		// observation and let delivery proceed.
+		if err := json.Unmarshal([]byte(cs.Findings), &findings); err != nil {
+			problems = append(problems, fmt.Sprintf("change set %s findings are corrupted: %v", cs.ID, err))
+		}
 	}
 	for _, f := range findings {
-		if f.Severity == workspace.SeverityBlocking {
+		if f.IsBlocking() {
 			problems = append(problems, fmt.Sprintf("change set has a blocking finding (%s): %s", f.Kind, f.Message))
 		}
 	}
@@ -471,7 +477,7 @@ func (e *Engine) operationContext(proj *storage.Project, run *storage.WorkflowRu
 		}
 		return content, nil
 	case workflow.OperationQualityAssurance, workflow.OperationSecurityReview:
-		if cs, ws, files, err := e.latestChangeContext(run.ID); err != nil {
+		if cs, ws, _, files, err := e.latestChangeContext(run.ID); err != nil {
 			return "", err
 		} else if cs != nil {
 			const maxListed = 100

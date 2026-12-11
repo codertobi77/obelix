@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -186,7 +187,9 @@ func TestChecksForStepMapsNamesAndRequiresDeclaredCommands(t *testing.T) {
 
 func TestEngineReportsBlockedUnknownChecker(t *testing.T) {
 	engine := New(nil, core.SystemClock())
-	report, err := engine.Run(context.Background(), Input{ProjectRoot: t.TempDir()}, []Check{
+	// Execute, not Run: this test exercises checker semantics without a
+	// store, and Run now requires persistence (ErrPersistenceNotConfigured).
+	report, err := engine.Execute(context.Background(), Input{ProjectRoot: t.TempDir()}, []Check{
 		{ID: "ghost", Type: "ghost", Required: true},
 	})
 	if err != nil {
@@ -239,5 +242,98 @@ func TestEnginePersistsCampaignAndResults(t *testing.T) {
 	list, err := store.ListRunVerifications("run_1")
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list = %+v, %v", list, err)
+	}
+}
+
+// TestChangeSetFromStoredFlagsCorruptedFindings is SUBQ-04: rebuilding a
+// change set from persistence must never silently drop unreadable findings.
+func TestChangeSetFromStoredFlagsCorruptedFindings(t *testing.T) {
+	cs := &storage.ChangeSet{ID: "chs_1", Findings: `[{"kind":"blocking"`}
+	rebuilt := ChangeSetFromStored(cs, nil, "copy")
+	blocking := rebuilt.Blocking()
+	if len(blocking) != 1 || blocking[0].Kind != "corrupted-findings" {
+		t.Fatalf("corrupted findings must become a blocking finding, got %+v", rebuilt.Findings)
+	}
+}
+
+// TestChangeSetFromStoredUnknownSeverityBlocks is NEW-05: severities this
+// build does not understand (empty, mis-cased, unknown, null element) fail
+// closed as blocking, while the known benign severities stay non-blocking.
+func TestChangeSetFromStoredUnknownSeverityBlocks(t *testing.T) {
+	cs := &storage.ChangeSet{ID: "chs_1", Findings: `[
+		{"kind":"empty-sev","severity":"","message":"m"},
+		{"kind":"upper","severity":"BLOCKING","message":"m"},
+		{"kind":"unknown","severity":"fatal","message":"m"},
+		null,
+		{"kind":"ok-info","severity":"info","message":"m"},
+		{"kind":"ok-warning","severity":"warning","message":"m"}
+	]`}
+	rebuilt := ChangeSetFromStored(cs, nil, "copy")
+	var blockedKinds []string
+	for _, f := range rebuilt.Blocking() {
+		blockedKinds = append(blockedKinds, f.Kind)
+	}
+	for i, f := range rebuilt.Findings {
+		if f.IsBlocking() != (i < 4) {
+			t.Errorf("finding %d (%q severity %q) blocking = %v, want %v", i, f.Kind, f.Severity, f.IsBlocking(), i < 4)
+		}
+	}
+	for _, want := range []string{"empty-sev", "upper", "unknown"} {
+		found := false
+		for _, k := range blockedKinds {
+			if k == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("kind %q must be blocking, blocked = %v", want, blockedKinds)
+		}
+	}
+	// The rebuilt severity is canonicalized to blocking so downstream
+	// consumers never see the unrecognized value.
+	for _, f := range rebuilt.Findings[:4] {
+		if f.Severity != workspace.SeverityBlocking {
+			t.Errorf("finding %q severity = %q, want canonical blocking", f.Kind, f.Severity)
+		}
+	}
+}
+
+// TestChangeSetFromStoredHydratesBaselineHash is SUBQ-05: the baseline
+// inventory hash lives on the workspace snapshot row and must be
+// re-attached when a change set is rebuilt from storage.
+func TestChangeSetFromStoredHydratesBaselineHash(t *testing.T) {
+	cs := &storage.ChangeSet{ID: "chs_1", AfterHash: "after123"}
+	rebuilt := ChangeSetFromStoredWithBaseline(cs, nil, "copy", "baseline456")
+	if rebuilt.BaselineHash != "baseline456" {
+		t.Fatalf("BaselineHash = %q, want snapshot inventory hash", rebuilt.BaselineHash)
+	}
+	if rebuilt.AfterHash != "after123" {
+		t.Fatalf("AfterHash = %q, want stored after hash", rebuilt.AfterHash)
+	}
+	if plain := ChangeSetFromStored(cs, nil, "copy"); plain.BaselineHash != "" {
+		t.Fatalf("plain rebuild without snapshot must leave BaselineHash empty, got %q", plain.BaselineHash)
+	}
+}
+
+// TestEngineRunRequiresPersistence is N-08: Run and Persist must fail
+// explicitly when the persistence contract is not satisfied, instead of
+// silently returning success for evidence that was never recorded.
+func TestEngineRunRequiresPersistence(t *testing.T) {
+	check := []Check{{ID: "present", Type: "files", Required: true, Params: map[string]any{"exist": []string{}}}}
+	dir := t.TempDir()
+
+	noStore := New(nil, core.SystemClock())
+	report, err := noStore.Run(context.Background(), Input{ProjectRoot: dir, Project: &storage.Project{ID: "prj_1"}}, check)
+	if !errors.Is(err, ErrPersistenceNotConfigured) {
+		t.Fatalf("Run without store = %v, want ErrPersistenceNotConfigured", err)
+	}
+	if report == nil {
+		t.Fatal("Run without store must still return the executed report")
+	}
+	if err := noStore.Persist(Input{Project: &storage.Project{ID: "prj_1"}}, report); !errors.Is(err, ErrPersistenceNotConfigured) {
+		t.Fatalf("Persist without store = %v, want ErrPersistenceNotConfigured", err)
+	}
+	if err := noStore.Persist(Input{}, nil); !errors.Is(err, ErrPersistenceNotConfigured) {
+		t.Fatalf("Persist without project/report = %v, want ErrPersistenceNotConfigured", err)
 	}
 }

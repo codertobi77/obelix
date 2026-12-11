@@ -24,7 +24,12 @@ type Installation struct {
 
 // Candidate returns the ordered list of locations Find consults for the
 // given configuration: the configured path, $GSTACK_HOME, then well-known
-// default locations. It exists so diagnostics can show what was checked.
+// user-level default locations. It exists so diagnostics can show what
+// was checked. The project working directory is deliberately absent: a
+// skill library inside the repository under audit is repository content,
+// and must never silently become trusted agent instructions. A user who
+// wants a specific installation names it in the global configuration
+// (gstack.path), which is trusted user configuration.
 func Candidate(cfgPath, home, cwd string) []string {
 	var paths []string
 	if cfgPath != "" {
@@ -36,7 +41,6 @@ func Candidate(cfgPath, home, cwd string) []string {
 	paths = append(paths,
 		filepath.Join(home, ".claude", "skills", "gstack"),
 		filepath.Join(home, ".config", "gstack"),
-		filepath.Join(cwd, "gstack"),
 		filepath.Join(home, "gstack"),
 	)
 	return paths

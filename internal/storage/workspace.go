@@ -55,7 +55,7 @@ func (s *Store) SetWorkspaceState(id, state string) error {
 func (s *Store) ListRunWorkspaces(runID string) ([]WorkspaceSnapshot, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, step, mode, path,
 			base_ref, branch, status, files, bytes, inventory_hash, state, created_at
-		FROM workspace_snapshots WHERE run_id = ? ORDER BY created_at`, runID)
+		FROM workspace_snapshots WHERE run_id = ? ORDER BY `+timeOrder("created_at", false, "id"), runID)
 	if err != nil {
 		return nil, fmt.Errorf("list workspaces: %w", err)
 	}
@@ -149,7 +149,7 @@ func (s *Store) ListRunChangeSets(runID string) ([]ChangeSet, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, step, workspace_id, agent_id,
 			status, files_added, files_modified, files_deleted, files_renamed,
 			patch_sha256, patch_truncated, after_hash, patch, findings, created_at
-		FROM change_sets WHERE run_id = ? ORDER BY created_at`, runID)
+		FROM change_sets WHERE run_id = ? ORDER BY `+timeOrder("created_at", false, "id"), runID)
 	if err != nil {
 		return nil, fmt.Errorf("list change sets: %w", err)
 	}
@@ -162,7 +162,7 @@ func (s *Store) ListProjectChangeSets(projectID string) ([]ChangeSet, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, attempt_id, step, workspace_id, agent_id,
 			status, files_added, files_modified, files_deleted, files_renamed,
 			patch_sha256, patch_truncated, after_hash, patch, findings, created_at
-		FROM change_sets WHERE project_id = ? ORDER BY created_at DESC`, projectID)
+		FROM change_sets WHERE project_id = ? ORDER BY `+timeOrder("created_at", true, "id"), projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list project change sets: %w", err)
 	}

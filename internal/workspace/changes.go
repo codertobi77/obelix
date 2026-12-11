@@ -13,12 +13,36 @@ import (
 )
 
 // Finding severities. A blocking finding prevents the step from advancing;
-// warnings are recorded for the human reviewer.
+// warnings are recorded for the human reviewer. The policy is fail-closed:
+// any severity outside this closed set — empty, mis-cased, unknown, or
+// produced by a future version this build does not understand — is treated
+// as blocking (see Finding.IsBlocking), never as benign.
 const (
 	SeverityInfo     = "info"
 	SeverityWarning  = "warning"
 	SeverityBlocking = "blocking"
 )
+
+// ValidSeverity reports whether s is one of the severities this build
+// understands.
+func ValidSeverity(s string) bool {
+	switch s {
+	case SeverityInfo, SeverityWarning, SeverityBlocking:
+		return true
+	}
+	return false
+}
+
+// IsBlocking reports whether the finding must prevent the step from
+// advancing. Only the explicitly benign severities (info, warning) are
+// non-blocking; every other value fails closed as blocking.
+func (f Finding) IsBlocking() bool {
+	switch f.Severity {
+	case SeverityInfo, SeverityWarning:
+		return false
+	}
+	return true
+}
 
 // Change is one created, modified, deleted or renamed file.
 type Change struct {
@@ -44,19 +68,29 @@ type Finding struct {
 
 // ChangeSet is the deterministic description of what an attempt changed.
 type ChangeSet struct {
-	WorkspaceID    string    `json:"workspace_id"`
-	Mode           string    `json:"mode"`
-	Path           string    `json:"path"`
-	Added          []Change  `json:"added,omitempty"`
-	Modified       []Change  `json:"modified,omitempty"`
-	Deleted        []Change  `json:"deleted,omitempty"`
-	Renamed        []Change  `json:"renamed,omitempty"`
-	Patch          string    `json:"patch,omitempty"`
-	PatchSHA256    string    `json:"patch_sha256,omitempty"`
-	PatchTruncated bool      `json:"patch_truncated,omitempty"`
-	BaselineHash   string    `json:"baseline_hash"`
-	AfterHash      string    `json:"after_hash"`
-	Findings       []Finding `json:"findings,omitempty"`
+	WorkspaceID    string   `json:"workspace_id"`
+	Mode           string   `json:"mode"`
+	Path           string   `json:"path"`
+	Added          []Change `json:"added,omitempty"`
+	Modified       []Change `json:"modified,omitempty"`
+	Deleted        []Change `json:"deleted,omitempty"`
+	Renamed        []Change `json:"renamed,omitempty"`
+	Patch          string   `json:"patch,omitempty"`
+	PatchSHA256    string   `json:"patch_sha256,omitempty"`
+	PatchTruncated bool     `json:"patch_truncated,omitempty"`
+	// BaselineHash is the inventory hash of the workspace tree before
+	// the agent ran: Snapshot.Hash() over every file's path, SHA-256,
+	// size and mode, plus directory entries — an inventory digest, not
+	// a single file's hash. It is created at workspace Prepare, persisted
+	// as workspace_snapshots.inventory_hash (change_sets has no such
+	// column), and re-attached when a change set is rebuilt from storage
+	// (ChangeSetFromStoredWithBaseline) and at export. AfterHash is the
+	// same digest over the tree at capture. A divergence means the tree
+	// changed outside the captured file rows; the per-file hashes remain
+	// the binding evidence for exported content.
+	BaselineHash string    `json:"baseline_hash"`
+	AfterHash    string    `json:"after_hash"`
+	Findings     []Finding `json:"findings,omitempty"`
 }
 
 // Files returns every change in a deterministic order.
@@ -90,7 +124,7 @@ func (cs *ChangeSet) Counts() (added, modified, deleted, renamed int) {
 func (cs *ChangeSet) Blocking() []Finding {
 	var out []Finding
 	for _, f := range cs.Findings {
-		if f.Severity == SeverityBlocking {
+		if f.IsBlocking() {
 			out = append(out, f)
 		}
 	}

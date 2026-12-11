@@ -199,6 +199,94 @@ func TestEvaluateMissingFileOnDisk(t *testing.T) {
 	}
 }
 
+func (e *env) addStoredArtifact(t *testing.T, id, runID, kind, rel, content, createdAt string) {
+	t.Helper()
+	full := filepath.Join(e.proj.RootPath, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.CreateArtifact(storage.Artifact{
+		ID: id, ProjectID: e.proj.ID, RunID: runID, Kind: kind,
+		Path: rel, SHA256: "x", SizeBytes: int64(len(content)), CreatedAt: createdAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestEvaluateLatestArtifactUsesSQLOrderOnEqualTimestamp is A5-02: when
+// several artifacts share an instant, the SQL order (id tie-breaker) decides
+// which one is latest. Re-sorting in Go with an unstable comparison would
+// silently pick the earlier row.
+func TestEvaluateLatestArtifactUsesSQLOrderOnEqualTimestamp(t *testing.T) {
+	e := newEnv(t)
+	e.addStoredArtifact(t, "art_a", "run_1", "brief", ".obelix/artifacts/a.md", "bad", "2026-12-10T10:00:00.123000000Z")
+	e.addStoredArtifact(t, "art_b", "run_1", "brief", ".obelix/artifacts/b.md", "good", "2026-12-10T10:00:00.123000000Z")
+	res, err := Evaluate(e.proj, "run_1", []workflow.Check{
+		{Criterion: "c", Kind: workflow.CheckArtifactExists, Artifact: "brief", Contains: []string{"good"}},
+	}, e.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[0].Status != storage.EvidencePassed {
+		t.Fatalf("the higher-id artifact must win the timestamp tie: %+v", res[0])
+	}
+}
+
+// TestEvaluateLatestArtifactMixedPrecision is A5-02/A5-03 across historical
+// and current representations: 123ms precedes 123ms+1ns even though the raw
+// strings compare the other way round.
+func TestEvaluateLatestArtifactMixedPrecision(t *testing.T) {
+	e := newEnv(t)
+	e.addStoredArtifact(t, "art_legacy", "run_1", "brief", ".obelix/artifacts/legacy.md", "bad", "2026-12-10T10:00:00.123Z")
+	e.addStoredArtifact(t, "art_current", "run_1", "brief", ".obelix/artifacts/current.md", "good", "2026-12-10T10:00:00.123000001Z")
+	res, err := Evaluate(e.proj, "run_1", []workflow.Check{
+		{Criterion: "c", Kind: workflow.CheckArtifactExists, Artifact: "brief", Contains: []string{"good"}},
+	}, e.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[0].Status != storage.EvidencePassed {
+		t.Fatalf("the nanosecond-later artifact must win: %+v", res[0])
+	}
+}
+
+// TestEvaluateLatestArtifactVariableWidth covers the historical
+// time.RFC3339Nano form: ".1Z" is 100ms, not a string suffix after
+// ".100000001Z".
+func TestEvaluateLatestArtifactVariableWidth(t *testing.T) {
+	e := newEnv(t)
+	e.addStoredArtifact(t, "art_legacy", "run_1", "brief", ".obelix/artifacts/legacy.md", "bad", "2026-12-10T10:00:00.1Z")
+	e.addStoredArtifact(t, "art_current", "run_1", "brief", ".obelix/artifacts/current.md", "good", "2026-12-10T10:00:00.100000001Z")
+	res, err := Evaluate(e.proj, "run_1", []workflow.Check{
+		{Criterion: "c", Kind: workflow.CheckArtifactExists, Artifact: "brief", Contains: []string{"good"}},
+	}, e.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[0].Status != storage.EvidencePassed {
+		t.Fatalf("the nanosecond-later artifact must win: %+v", res[0])
+	}
+}
+
+// TestEvaluateLatestArtifactSingle proves the last-element selection also
+// holds for a one-row list.
+func TestEvaluateLatestArtifactSingle(t *testing.T) {
+	e := newEnv(t)
+	e.addStoredArtifact(t, "art_only", "run_1", "brief", ".obelix/artifacts/only.md", "good", "2026-12-10T10:00:00Z")
+	res, err := Evaluate(e.proj, "run_1", []workflow.Check{
+		{Criterion: "c", Kind: workflow.CheckArtifactExists, Artifact: "brief", Contains: []string{"good"}},
+	}, e.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[0].Status != storage.EvidencePassed || !strings.Contains(res[0].Detail, "only.md") {
+		t.Fatalf("single artifact result = %+v", res[0])
+	}
+}
+
 func TestContentHasMarkerIgnoresFencedCode(t *testing.T) {
 	content := "## Introduction\n\n" +
 		"```markdown\n## Objectives\n```\n\n" +

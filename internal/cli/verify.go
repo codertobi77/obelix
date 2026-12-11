@@ -7,9 +7,11 @@ import (
 	"strings"
 
 	"github.com/obelix-agency/obelix/internal/app"
+	"github.com/obelix-agency/obelix/internal/config"
 	"github.com/obelix-agency/obelix/internal/core"
 	"github.com/obelix-agency/obelix/internal/storage"
 	"github.com/obelix-agency/obelix/internal/verify"
+	"github.com/obelix-agency/obelix/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -235,7 +237,7 @@ func newVerifyRunCmd(a *app.App, out io.Writer) *cobra.Command {
 					return err
 				}
 				in.ChangeSetID = cs.ID
-				in.ChangeSet = verify.ChangeSetFromStored(&cs, files, snap.Mode)
+				in.ChangeSet = verify.ChangeSetFromStoredWithBaseline(&cs, files, snap.Mode, snap.InventoryHash)
 				in.ChangeSetHash = verify.FingerprintChangeSet(&cs, files)
 				in.DevelopmentAttemptID = cs.AttemptID
 				in.Phase = storage.VerificationPhaseManual
@@ -243,8 +245,41 @@ func newVerifyRunCmd(a *app.App, out io.Writer) *cobra.Command {
 				in.WorkspaceMode = snap.Mode
 				in.Files = files
 			}
-			report, err := engine.Run(cmd.Context(), in, checks)
+			// Same ordering discipline as the lifecycle suites: execute
+			// without persisting, verify that the trees a command could
+			// mutate are unchanged, and only then record the campaign.
+			// A manual campaign can never satisfy a lifecycle gate, but
+			// it must still not certify a tree its own commands changed.
+			wsMgr := a.Workspaces()
+			var beforeWS, beforeProj *workspace.Snapshot
+			if in.WorkspacePath != "" {
+				snap, err := wsMgr.SnapshotTree(in.WorkspacePath)
+				if err != nil {
+					return fmt.Errorf("snapshot workspace: %w", err)
+				}
+				beforeWS = &snap
+			}
+			if in.ProjectRoot != "" && in.ProjectRoot != in.WorkspacePath && manualSuiteUsesProjectDir(a.Cfg(), in, checks) {
+				snap, err := wsMgr.SnapshotTree(in.ProjectRoot)
+				if err != nil {
+					return fmt.Errorf("snapshot project: %w", err)
+				}
+				beforeProj = &snap
+			}
+			report, err := engine.Execute(cmd.Context(), in, checks)
 			if err != nil {
+				return err
+			}
+			if mutated, merr := manualTreesMutated(wsMgr, in, beforeWS, beforeProj); merr != nil {
+				return merr
+			} else if mutated != "" {
+				report.AddResult(verify.Result{
+					CheckID: "workspace_immutability", Type: "integrity", Required: true,
+					Status: verify.Failed, Summary: "tree changed during verification",
+					Error: mutated,
+				})
+			}
+			if err := engine.Persist(in, report); err != nil {
 				return err
 			}
 			if asJSON {
@@ -263,4 +298,51 @@ func newVerifyRunCmd(a *app.App, out io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&changeSetID, "change-set", "", "bind the workspace and files of this change set")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
 	return cmd
+}
+
+// manualSuiteUsesProjectDir reports whether any command in the suite
+// effectively runs in the project root: an explicit project working
+// directory, or the empty default when no workspace was captured.
+func manualSuiteUsesProjectDir(cfg *config.Config, in verify.Input, checks []verify.Check) bool {
+	if cfg == nil {
+		return false
+	}
+	for _, c := range checks {
+		if c.Type != "command" {
+			continue
+		}
+		name, _ := c.Params["name"].(string)
+		cmd, ok := cfg.VerificationCommand(in.ProjectRoot, name)
+		if !ok {
+			continue
+		}
+		if cmd.WorkingDirectory == "project" || (cmd.WorkingDirectory == "" && in.WorkspacePath == "") {
+			return true
+		}
+	}
+	return false
+}
+
+// manualTreesMutated re-inventories the snapshotted trees and reports
+// the first mutation, or "" when every tree is unchanged.
+func manualTreesMutated(mgr *workspace.Manager, in verify.Input, beforeWS, beforeProj *workspace.Snapshot) (string, error) {
+	if beforeWS != nil {
+		after, err := mgr.SnapshotTree(in.WorkspacePath)
+		if err != nil {
+			return "", fmt.Errorf("re-snapshot workspace: %w", err)
+		}
+		if after.Hash() != beforeWS.Hash() {
+			return "workspace tree changed during verification", nil
+		}
+	}
+	if beforeProj != nil {
+		after, err := mgr.SnapshotTree(in.ProjectRoot)
+		if err != nil {
+			return "", fmt.Errorf("re-snapshot project: %w", err)
+		}
+		if after.Hash() != beforeProj.Hash() {
+			return "project tree changed during verification", nil
+		}
+	}
+	return "", nil
 }

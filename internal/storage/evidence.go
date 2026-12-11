@@ -28,7 +28,7 @@ func (s *Store) ListEvidence(runID, state string) ([]Evidence, error) {
 		q += ` AND state = ?`
 		args = append(args, state)
 	}
-	q += ` ORDER BY created_at, id`
+	q += ` ORDER BY ` + timeOrder("created_at", false, "id")
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list evidence: %w", err)

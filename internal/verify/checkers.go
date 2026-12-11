@@ -423,6 +423,9 @@ func (commandChecker) Check(ctx context.Context, in Input, params map[string]any
 	}
 	cmd, ok := in.Cfg.VerificationCommand(in.ProjectRoot, name)
 	if !ok {
+		if in.Cfg.ProjectCommandBlocked(name) {
+			return Result{Status: Blocked, Summary: fmt.Sprintf("command %q comes from the project configuration and is not authorized: set verification.trust_project_commands: true in the global user configuration to allow it", name)}
+		}
 		return Result{Status: Blocked, Summary: fmt.Sprintf("command %q is not declared in verification.commands", name)}
 	}
 	dir := in.ProjectRoot
@@ -666,7 +669,7 @@ func (deliveryChecker) Check(_ context.Context, in Input, _ map[string]any) Resu
 	added, modified, deleted, renamed := in.ChangeSet.Counts()
 	var blocking []string
 	for _, finding := range in.ChangeSet.Findings {
-		if finding.Severity == workspace.SeverityBlocking {
+		if finding.IsBlocking() {
 			blocking = append(blocking, finding.Message)
 		}
 	}

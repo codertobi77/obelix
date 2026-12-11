@@ -36,7 +36,7 @@ func (s *Store) UpsertAgent(a AgentRecord) error {
 func (s *Store) ListAgents() ([]AgentRecord, error) {
 	rows, err := s.db.Query(`SELECT id, name, provider, executable, arguments, detected_version, status,
 			config, departments, capabilities, enabled, last_detected_at, created_at, updated_at
-		FROM agents ORDER BY created_at`)
+		FROM agents ORDER BY ` + timeOrder("created_at", false, "id"))
 	if err != nil {
 		return nil, fmt.Errorf("list agents: %w", err)
 	}

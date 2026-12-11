@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/obelix-agency/obelix/internal/core"
 )
 
 // migration is a single schema version, expressed as an ordered list of
@@ -386,6 +388,11 @@ var migrations = []migration{
 // database written by a newer binary is rejected with a clear error
 // instead of failing later with opaque schema mismatches.
 func (s *Store) Migrate() error {
+	if s.base != nil {
+		if err := checkSchemaObjects(s.base); err != nil {
+			return err
+		}
+	}
 	return s.migrateUpTo(len(migrations))
 }
 
@@ -442,7 +449,7 @@ func (s *Store) applyMigration(m migration) error {
 			return fmt.Errorf("migration %d: %w", m.Version, err)
 		}
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := core.FormatTime(time.Now())
 	if _, err := tx.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, m.Version, now); err != nil {
 		tx.Rollback()
 		return fmt.Errorf("migration %d: %w", m.Version, err)

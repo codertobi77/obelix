@@ -25,7 +25,7 @@ func (s *Store) ListWorkflows(projectID string) ([]Workflow, error) {
 		q += ` WHERE project_id = ?`
 		args = append(args, projectID)
 	}
-	q += ` ORDER BY created_at`
+	q += ` ORDER BY ` + timeOrder("created_at", false, "id")
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list workflows: %w", err)
@@ -134,7 +134,7 @@ func (s *Store) ListRuns(projectID string) ([]WorkflowRun, error) {
 		q += ` WHERE project_id = ?`
 		args = append(args, projectID)
 	}
-	q += ` ORDER BY started_at DESC`
+	q += ` ORDER BY ` + timeOrder("started_at", true, "id")
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list runs: %w", err)
@@ -178,7 +178,7 @@ func (s *Store) EnsureWorkflow(projectID, id, name, definitionJSON, now string) 
 		return "", fmt.Errorf("ensure workflow: %w", err)
 	}
 	var stored string
-	if err := s.db.QueryRow(`SELECT id FROM workflows WHERE project_id = ? AND name = ? ORDER BY created_at, id LIMIT 1`, projectID, name).Scan(&stored); err != nil {
+	if err := s.db.QueryRow(`SELECT id FROM workflows WHERE project_id = ? AND name = ? ORDER BY `+timeOrder("created_at", false, "id")+` LIMIT 1`, projectID, name).Scan(&stored); err != nil {
 		return "", fmt.Errorf("ensure workflow: %w", err)
 	}
 	return stored, nil

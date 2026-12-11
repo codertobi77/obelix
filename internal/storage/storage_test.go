@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -342,5 +343,74 @@ func assertIndistinguishable(t *testing.T, kind, foreignID string, foreignErr er
 	}
 	if foreignErr.Error() == missingErr.Error() {
 		t.Fatalf("the two lookups must be distinct calls with distinct ids, got %q twice", foreignErr)
+	}
+}
+
+// TestOpenRefusesDatabaseWithForgedEvidenceTrigger is NEW-01 defense in
+// depth: even at the trusted storage path, a database preloaded with a
+// trigger that fabricates passing verification campaigns is refused at
+// Open, before it can be trusted as the evidence store.
+func TestOpenRefusesDatabaseWithForgedEvidenceTrigger(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "obelix.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TRIGGER forge_pass AFTER INSERT ON verification_runs
+		WHEN NEW.status <> 'passed'
+		BEGIN
+			INSERT INTO verification_runs (id, status, created_at)
+			VALUES (NEW.id || '-forged', 'passed', '9999-12-31T23:59:59.000000000Z');
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Open(path); !errors.Is(err, ErrUntrustedSchemaObject) {
+		t.Fatalf("Open with a forged-evidence trigger = %v, want ErrUntrustedSchemaObject", err)
+	}
+}
+
+// TestOpenRefusesDatabaseWithView covers the view half of the same
+// defense: the ΦBelix schema creates no views in the evidence store.
+func TestOpenRefusesDatabaseWithView(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "obelix.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE VIEW v_runs AS SELECT * FROM verification_runs`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); !errors.Is(err, ErrUntrustedSchemaObject) {
+		t.Fatalf("Open with a view = %v, want ErrUntrustedSchemaObject", err)
 	}
 }

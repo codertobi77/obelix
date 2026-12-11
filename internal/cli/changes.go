@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 
@@ -176,7 +177,9 @@ func newChangesVerifyCmd(a *app.App, out io.Writer) *cobra.Command {
 				return err
 			}
 			if err := a.Workspaces().Verify(snap.Path, files); err != nil {
-				_ = db.SetChangeSetStatus(cs.ID, storage.ChangeSetFailed)
+				if serr := db.SetChangeSetStatus(cs.ID, storage.ChangeSetFailed); serr != nil {
+					return fmt.Errorf("change set %s failed verification: %w (recording the failed status also failed: %v)", cs.ID, err, serr)
+				}
 				return fmt.Errorf("change set %s failed verification: %w", cs.ID, err)
 			}
 			if err := db.SetChangeSetStatus(cs.ID, storage.ChangeSetVerified); err != nil {
@@ -219,12 +222,25 @@ func newChangesExportCmd(a *app.App, out io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// The exported manifest must represent the stored change
+			// set faithfully, integrity metadata included: a truncated
+			// patch must never be exported as if it were complete.
 			exported := workspace.ChangeSet{
-				WorkspaceID: cs.WorkspaceID,
-				Mode:        snap.Mode,
-				Path:        snap.Path,
-				Patch:       cs.Patch,
-				PatchSHA256: cs.PatchSHA256,
+				WorkspaceID:    cs.WorkspaceID,
+				Mode:           snap.Mode,
+				Path:           snap.Path,
+				Patch:          cs.Patch,
+				PatchSHA256:    cs.PatchSHA256,
+				PatchTruncated: cs.PatchTruncated,
+				BaselineHash:   snap.InventoryHash,
+				AfterHash:      cs.AfterHash,
+			}
+			if cs.Findings != "" {
+				var findings []workspace.Finding
+				if err := json.Unmarshal([]byte(cs.Findings), &findings); err != nil {
+					return fmt.Errorf("change set %s findings: %w", cs.ID, err)
+				}
+				exported.Findings = findings
 			}
 			for _, f := range files {
 				change := workspace.Change{

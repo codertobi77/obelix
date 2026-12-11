@@ -177,11 +177,35 @@ func gitRun(t *testing.T, dir string, args ...string) {
 	}
 }
 
+// isolateGitConfig gives a test its own Git identity/config home so the
+// developer's global core.hooksPath, includes or system config cannot change
+// the expected hooks directory. gitProject calls it automatically; tests
+// that need to write a global config can read os.Getenv("HOME") afterwards.
+//
+// The identity variables matter for speed and determinism: without an
+// explicit committer identity Git synthesizes one from the hostname, and on
+// machines whose resolver cannot answer for that hostname every reflog
+// write (worktree add, update-ref) stalls in getaddrinfo for tens of
+// seconds.
+func isolateGitConfig(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "Obelix Test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@obelix.invalid")
+	t.Setenv("GIT_COMMITTER_NAME", "Obelix Test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@obelix.invalid")
+	return home
+}
+
 func gitProject(t *testing.T) *storage.Project {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not available")
 	}
+	isolateGitConfig(t)
 	proj := projectAt(t)
 	write(t, filepath.Join(proj.RootPath, "main.txt"), "line one\nline two\n")
 	gitRun(t, proj.RootPath, "init", "-q")

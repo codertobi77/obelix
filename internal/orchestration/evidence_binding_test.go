@@ -294,6 +294,74 @@ func TestEnsurePriorVerificationsRejectsBlockingFinding(t *testing.T) {
 	}
 }
 
+// TestEnsurePriorVerificationsRejectsCorruptedFindings is SUBQ-04: an
+// unreadable findings blob must fail closed. Treating it as "no finding"
+// would let a corrupted row hide a blocking observation.
+func TestEnsurePriorVerificationsRejectsCorruptedFindings(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	h.engine.deps.Verifier = verify.New(h.store, core.SystemClock())
+	run := mustStart(h, false)
+	now := core.FormatTime(time.Now())
+	snap := storage.WorkspaceSnapshot{
+		ID: "wsp_corrupt", ProjectID: h.proj.ID, RunID: run.ID, TaskID: "tsk_dev",
+		AttemptID: "att_dev", Step: "development", Mode: "copy", Path: h.projDir, CreatedAt: now,
+	}
+	if err := h.store.CreateWorkspaceSnapshot(snap); err != nil {
+		t.Fatal(err)
+	}
+	cs := storage.ChangeSet{
+		ID: "chs_corrupt", ProjectID: h.proj.ID, RunID: run.ID, TaskID: "tsk_dev",
+		AttemptID: "att_dev", Step: "development", WorkspaceID: snap.ID,
+		Status: storage.ChangeSetVerified, PatchSHA256: "patchhash",
+		Findings:  `[{"kind":"bad","severity":"blocking"`,
+		CreatedAt: now,
+	}
+	if err := h.store.CreateChangeSet(cs, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"quality_assurance", "security_review"} {
+		insertBoundCampaign(t, h, run.ID, step, cs, storage.VerificationPassed)
+	}
+	err := h.engine.ensurePriorVerifications(run)
+	if err == nil || !strings.Contains(err.Error(), "findings are corrupted") {
+		t.Fatalf("corrupted findings must refuse delivery, got %v", err)
+	}
+}
+
+// TestEnsurePriorVerificationsRejectsUnknownSeverityFinding is NEW-05 at
+// the Delivery gate: a finding whose severity this build does not
+// understand must block delivery exactly like a blocking finding.
+func TestEnsurePriorVerificationsRejectsUnknownSeverityFinding(t *testing.T) {
+	h := newHarness(t, successScript, nil)
+	h.engine.deps.Verifier = verify.New(h.store, core.SystemClock())
+	run := mustStart(h, false)
+	now := core.FormatTime(time.Now())
+	snap := storage.WorkspaceSnapshot{
+		ID: "wsp_sev", ProjectID: h.proj.ID, RunID: run.ID, TaskID: "tsk_dev",
+		AttemptID: "att_dev", Step: "development", Mode: "copy", Path: h.projDir, CreatedAt: now,
+	}
+	if err := h.store.CreateWorkspaceSnapshot(snap); err != nil {
+		t.Fatal(err)
+	}
+	cs := storage.ChangeSet{
+		ID: "chs_sev", ProjectID: h.proj.ID, RunID: run.ID, TaskID: "tsk_dev",
+		AttemptID: "att_dev", Step: "development", WorkspaceID: snap.ID,
+		Status: storage.ChangeSetVerified, PatchSHA256: "patchhash",
+		Findings:  `[{"kind":"mystery","severity":"fatal","path":"a.txt","message":"unrecognized severity"}]`,
+		CreatedAt: now,
+	}
+	if err := h.store.CreateChangeSet(cs, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"quality_assurance", "security_review"} {
+		insertBoundCampaign(t, h, run.ID, step, cs, storage.VerificationPassed)
+	}
+	err := h.engine.ensurePriorVerifications(run)
+	if err == nil || !strings.Contains(err.Error(), "blocking finding") {
+		t.Fatalf("an unknown-severity finding must refuse delivery, got %v", err)
+	}
+}
+
 func TestNextAttemptNumberCountsReservedTasks(t *testing.T) {
 	h := newHarness(t, successScript, nil)
 	run := mustStart(h, false)

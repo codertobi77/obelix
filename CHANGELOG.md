@@ -4,6 +4,176 @@ All notable changes to ΦBelix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 semantic versioning.
 
+## 0.6.5 — Configuration Provenance & Execution Trust Boundary
+
+Corrective candidate on the v0.6.4 hardening branch. An independent
+re-audit of v0.6.4 confirmed most fixes but demonstrated two ways a
+repository's own `.obelix/config.yaml` could authorize code execution
+(B-01, B-02). v0.6.5 closes the provenance hole; there is no schema
+change (v10 is unchanged) and no historical data is rewritten.
+
+### Fixed
+
+- **Verification command trust (B-01)**: the loader now snapshots the
+  trust policy from the global layer before applying the project file.
+  `verification.trust_project_commands` set in `.obelix/config.yaml`
+  is ignored — a project can neither grant nor revoke trust — and
+  blocked commands are reported by name with the required global
+  setting. `--config` naming the project's own configuration file
+  (directly or through a symlink) keeps project provenance.
+- **Agent execution trust (B-02)**: new global-only
+  `agent.trust_project_agents` (default off), independent from
+  verification trust. Without it, project definitions cannot introduce
+  or modify an agent executable: the legacy provider/executable/
+  arguments and the registry are recalled to the globally approved
+  definitions, project-only agents are dropped and named in
+  `obelix config` output, and routes/default selections can only pick
+  already-approved agents. `--trust-workflow` is unchanged and never
+  authorizes binaries.
+- **Manual verification immutability (N-03)**: `obelix verify run`
+  executes without persisting, re-inventories the workspace and (when
+  a command effectively runs there) the project root, and records a
+  failed immutability result instead of a pass when a command mutated
+  either tree. An empty `working_directory` now resolves to its
+  effective directory for this inventory.
+- **Persistence errors (N-07)**: failures to record a failed campaign,
+  save its report artifact, or update workspace/change-set state are
+  surfaced with the primary error instead of being discarded.
+- **Change-set export (N-05)**: exports now carry `patch_truncated`,
+  `after_hash`, the baseline inventory hash and findings, so the
+  manifest faithfully represents the stored change set.
+- **Provenance by opened descriptor (SUBQ-01/06/07)**: the loader no
+  longer recognizes project files by name. It opens a config once,
+  classifies the descriptor (lexical containment, the project discovered
+  from the descriptor real path, inode identity for hard links and
+  ambiguous cases) and decodes that same descriptor. Any file under the
+  project tree keeps project provenance when discovered, named with
+  `--config`, reached through `..`, a subdirectory, a copy, a symlink or
+  a hard link, including an external symlink selected from outside the
+  repository; a global file physically shared with the project is
+  refused. The residual rename-out-of-tree race is documented honestly:
+  the descriptor real path (`/proc/self/fd` on Linux) closes path
+  substitution, not a concurrent rename after open. A hard link created
+  outside every project cannot be attributed to a project without a
+  filesystem-wide scan; that scope limit and the write access it
+  requires outside the repository are documented.
+- **Layered `--config` semantics (SUBQ-02)**: selecting a project file
+  with `--config` replaces the discovered project layer and keeps the
+  default global layer loaded. An external `--config` still replaces
+  the default global layer. No file is applied twice, and a project
+  override of a globally approved command is discarded unless
+  verification trust is global.
+- **Delivery fails closed on findings (SUBQ-04)**: `changes verify`
+  now surfaces a failure to record the failed status instead of
+  discarding it. Delivery and change-set reconstruction treat
+  unreadable findings JSON as blocking evidence, never as "no
+  finding".
+- **Change-set export round trip (SUBQ-05)**: export tests now cover
+  SQLite→manifest→value fidelity, truncated patches, findings,
+  tampered workspaces and resurrection of deleted files, and the CLI
+  export test verifies the manifest hashes and change metadata.
+- **Control-path integrity (SUBQ-08)**: the `.obelix` directory identity,
+  `.obelix/config.yaml`, the worktree `.git` pointer, Git
+  `HEAD`/`config`/`config.worktree` and the common directory's hooks
+  (content and executable bits) are fingerprinted when the workspace is
+  prepared. Replacing `.obelix` with a symlink is a change, and a
+  modified control path fails the attempt (`ErrControlPathChanged`)
+  instead of disappearing with the excluded `.obelix/` and `.git/`
+  directories; runtime state such as the SQLite database and Git objects
+  is not fingerprinted.
+- **Explicit persistence semantics (N-08)**: `verify.Engine.Persist`
+  (and `Run`, which persists) now fail explicitly with
+  `ErrPersistenceNotConfigured` when the store or project is absent,
+  instead of silently reporting success for evidence that was never
+  recorded. Ephemeral execution remains available through `Execute`,
+  whose name states that nothing is persisted.
+- **Evidence-store authority (NEW-01)**: `storage.path` and
+  `storage.driver` are now recalled from the trusted user layer like the
+  trust flags — a project file can no longer redirect the SQLite
+  evidence store to a repository-controlled database (for example one
+  preloaded with triggers that forge passing campaigns). As defense in
+  depth, opening a database that contains triggers or views beyond the
+  schema's own maintained-counter trigger is refused
+  (`ErrUntrustedSchemaObject`). A user-created trigger or view makes the
+  database unavailable with an explicit error until it is dropped.
+  Limitations (A5-04/A5-05, documented, not fixed): an external agent
+  runs with the user's permissions and is not sandboxed, so a hostile
+  agent that already has write access to the user's home directory can
+  tamper with the trusted database files directly, and a store preloaded
+  with forged rows but no extra trigger or view passes the schema check;
+  the guarantee is that the repository and its configuration cannot
+  *select* that database.
+- **Skill-library and workspace authority (NEW-02/03)**:
+  `gstack.enabled/path/auto_discover`, `workspace.path` are recalled
+  from the trusted layer, and `execution.require_approval_for` is the
+  union of the trusted list and any categories the project adds — a
+  project can widen approval policy, never narrow it. GStack discovery
+  no longer considers `./gstack` inside the audited repository; name an
+  installation in the global configuration instead.
+- **Fail-closed finding severities (NEW-05)**: only `info` and
+  `warning` are non-blocking. Empty, mis-cased, unknown or future
+  severities block delivery and are normalized to `blocking` when a
+  change set is rebuilt from storage.
+- **Effective Git hooks (NEW-06, A5-01)**: when Git configuration
+  redirects hooks via `core.hooksPath`, the target directory (content,
+  permission bits, symlink target and resolved contents) is fingerprinted
+  with the other control paths; a symlinked hooks directory no longer
+  hides its contents. The effective path is now resolved by Git itself
+  (`git rev-parse --git-path hooks`) instead of a private parser, so
+  system, global, per-worktree, included and conditional configuration,
+  `~`, relative and absolute values all resolve exactly as Git will run
+  them, and the resolved path is fingerprinted so retargeting hooks with
+  identical contents is still a change. Every Git call runs with
+  repository-selection and configuration-injection variables (`GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_CONFIG*`, ...) removed. A hook installed as a
+  symlink is fingerprinted through its resolved file as well, and an
+  unresolvable hooks path fails closed.
+- **Deterministic latest artifact (A5-02)**: evidence evaluation no longer
+  re-sorts a run's artifacts in Go with a different key from storage.
+  `ListArtifacts` returns the exact SQL chronology (instant, then ID) and
+  the last matching row is the latest one, so equal timestamps are
+  resolved by the documented tie-breaker instead of an arbitrary sort.
+- **Sub-millisecond ordering (N-09, A5-03)**: SQLite `julianday()` keeps
+  only millisecond precision, so time-ordered queries no longer use it.
+  They sort by the instant truncated to a whole UTC second
+  (`strftime('%Y-%m-%dT%H:%M:%S', col)`), then by the exact fractional
+  second extracted from the stored text as a REAL, then by `id` (or the
+  query's natural key). Variable-width legacy fractions, offsets and a
+  space separator are normalized, and the nanosecond step is exact:
+  `.122999999Z` sorts before `.123Z`, `.1Z` before `.100000001Z`. No
+  schema change and no data rewrite. The nanosecond guarantee is tested
+  against the embedded SQLite engine (`modernc.org/sqlite` v1.63.0,
+  SQLite 3.54.1) and depends on `strftime` at nine-digit boundaries;
+  other SQLite builds may order some boundary values differently. See
+  `internal/storage/order_driver_test.go` and `docs/architecture.md`.
+- **Upstream artifact selection (AUD-A502-1)**: `collectUpstream` no
+  longer compares `CreatedAt` as text. It keeps the last artifact of
+  each kind in the canonical `ListArtifacts` order (instant, then ID),
+  the same order used by the evidence and artifacts checkers. Equal
+  instants, mixed precision and offsets are resolved identically, and an
+  unreadable or hash-mismatched latest artifact still fails closed
+  instead of falling back to an older one.
+- **Trusted verification baseline (AUD-A506-1)**: `verification.enabled`,
+  `timeout`, `presets`, `auto` and `pre_agent` are now recalled from the
+  global user layer, like the other authority fields. A project cannot
+  shrink, replace or disable the QA/Security checks that justify a
+  delivery; it may only add checks, appended after the trusted baseline
+  with duplicate names skipped so nothing is shadowed. Attempted changes
+  are listed by `obelix config` as project verification overrides. Non-authoritative settings (UI, application,
+  timeouts other than verification, execution mode and parallelism) stay
+  project-configurable, and approval categories remain additive only.
+- **Baseline hash hydration (SUBQ-05)**: `BaselineHash` semantics are
+  documented on the change-set type (workspace inventory digest,
+  persisted on the snapshot row), and rebuilt change sets re-attach it
+  from the snapshot instead of losing it.
+- **Windows build (NEW-04)**: the non-Unix process stub compiles again
+  (missing `time` import); provenance on non-Unix platforms still falls
+  back to symlink hints and identity scans, failing closed.
+- **Documentation (SUBQ-03)**: README, architecture, workflows and
+  ADR-0015 state that both trust flags are global-only and that
+  provenance follows the file actually opened, regardless of the path
+  used to select it.
+
 ## 0.6.4 — Security, Integrity & Reliability Hardening
 
 Addresses the independent audit of v0.6.x (verdict BLOCKED). No new product

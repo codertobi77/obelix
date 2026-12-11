@@ -66,10 +66,27 @@ snapshots (by creation time and by project/name, deliberately non-unique).
 Every run already stores its definition as JSON in its `workflows` row,
 which is exactly the immutable snapshot a declarative run needs, so no
 definition rewrite is required.
-Timestamps are RFC 3339 UTC strings; IDs are prefixed, time-sortable,
-random-suffixed strings. Every multi-write transition (state changes, tasks,
-approvals, evidence, events) commits inside one transaction, guarded by
-compare-and-swap status updates.
+Timestamps are RFC 3339 UTC strings with a fixed nine-digit fractional
+second (`core.FormatTime`), so their lexicographic order is their
+chronological order. SQLite's `julianday()` keeps only millisecond
+precision, so time-ordered queries never use it. They sort by the instant
+truncated to a whole UTC second (`strftime('%Y-%m-%dT%H:%M:%S', ...)`,
+which also parses legacy variable-width and offset rows and normalizes
+them to UTC), then by the exact fractional second extracted from the
+stored text as a REAL (every digit preserved, including legacy values
+shorter than nine digits and the nanosecond step), then by ID for a
+deterministic total order. The guaranteed precision is nanoseconds for
+rows written by `core.FormatTime` and the precision actually present in
+legacy rows; no schema or data migration is involved. This guarantee is
+tested against the SQLite engine embedded by the pinned
+`modernc.org/sqlite` driver (SQLite 3.54.1): other SQLite builds may
+round `strftime` differently at nine-digit second/year boundaries, so a
+driver upgrade must re-run `internal/storage/order_driver_test.go`
+before repeating the nanosecond claim. IDs are prefixed,
+time-sortable, random-suffixed strings.
+Every multi-write transition (state changes, tasks, approvals, evidence,
+events) commits inside one transaction, guarded by compare-and-swap status
+updates.
 
 The `events` table is append-only and records every significant operation
 (project initialization, approval request/decision, artifact creation) so the
@@ -252,6 +269,45 @@ under `~/.obelix/worktrees/<project>/<run>/attempt-N`. See ADR-0011.
   workspace (a file modified after capture fails the step). Sensitive paths
   (`.env`, private keys, `.github/workflows`) and symlinks are warnings for
   the human reviewer, not silent rejections.
+- **Control paths (v0.6.5)**: `.obelix/` and `.git/` are excluded from the
+  workspace inventory and copy. Their security-relevant control paths are
+  fingerprinted separately when the workspace is prepared: the `.obelix`
+  directory identity (so replacing it with a symlink is a change), the
+  project `.obelix/config.yaml`, a linked worktree's `.git` pointer, the
+  Git `HEAD`, `config` and `config.worktree` files it names (including the
+  shared common directory), the common directory's hooks (content and
+  executable bits: a Git hook is code the user's Git will run), and the
+  directory named by the effective `core.hooksPath`. The effective hooks
+  path is obtained from Git itself (`git rev-parse --git-path hooks`), not
+  re-parsed by ΦBelix, so system, global, per-worktree, included and
+  conditional configuration, `~` expansion, relative and absolute values
+  all resolve exactly as they will when Git runs a hook; the resolved path
+  is fingerprinted as well, so retargeting hooks to another directory is a
+  change even with identical content. A symlinked hooks directory is
+  recorded by target and its resolved contents are fingerprinted too, and
+  a hook installed as a symlink is tracked through the resolved file's
+  content and mode. Every Git invocation uses an environment scrubbed of
+  repository-selection and configuration-injection variables (`GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_CONFIG_*`, ...), so an ambient shell cannot change
+  what is fingerprinted or which repository is inspected. If Git cannot
+  resolve the hooks path (missing executable, not a repository, unusable
+  configuration), preparation or capture fails closed. Any change at
+  capture time fails the attempt with `ErrControlPathChanged`, as does a
+  control policy that can no longer be read, so an agent cannot rewrite
+  the project's trust configuration or Git identity and hide it behind an
+  excluded directory. Runtime state inside those directories (the SQLite
+  database, logs, Git objects, refs written by legitimate Git commands and
+  the index) is deliberately not fingerprinted, so normal operation never
+  trips the guard.
+  Window before the first fingerprint (AUD-A501-1): `Prepare` performs its
+  initial Git operations (`git rev-parse --show-toplevel`, `git status`,
+  the HEAD/branch queries and `git worktree add`) while building the
+  isolated tree; the control snapshot is taken only afterwards, together
+  with the baseline inventory. A `core.fsmonitor` hook configured in the
+  source repository can therefore run during those initial operations,
+  before any fingerprint exists. The guarantee is detection of control
+  changes made during the agent's attempt (`ErrControlPathChanged` at
+  `Capture`), not general prevention of hooks from the source repository.
 - **Importance**: a worktree is a working isolation, not a security sandbox.
   The agent keeps the operating-system permissions of its process.
 - **Commands**: `obelix changes list|show|verify|export` inspects the change
@@ -389,6 +445,82 @@ not actually enforced. v0.6.4 closes those gaps without new features:
   definition. Commands introduced by a project config run only when the
   global user config sets verification.trust_project_commands; relative
   executables and shell symlinks are rejected at validation.
+- **Configuration provenance (v0.6.5)**: both trust flags
+  (`verification.trust_project_commands`, `agent.trust_project_agents`)
+  are **global-only**, default off, and read exclusively from the user
+  layer. The loader snapshots that policy and the approved agent
+  definitions before decoding the project file, then recalls them
+  afterwards. A project file therefore cannot set either flag, cannot
+  replace the legacy agent provider/executable/arguments, and cannot
+  introduce or modify registry agents, fallbacks, or the default
+  selection: without `agent.trust_project_agents` the effective registry
+  is exactly the globally approved one, and imports of project-only
+  agents/commands are reported as blocked by `obelix config`. A project
+  may still *select* an already-approved agent (routes, default), and
+  selecting approved commands in its verification suites is likewise
+  allowed. Provenance is decided by the file actually opened, never by
+  its name: a file inside the project tree keeps project provenance
+  when discovered, selected with `--config`, reached via `..` or a
+  subdirectory, copied, symlinked or hard-linked. Classification uses
+  the opened descriptor (lexical containment, the project discovered
+  from the descriptor's real path where the platform exposes it, and an
+  inode identity scan for ambiguous cases), so the file that is read is
+  the file that was classified. Discovering the project from the
+  descriptor path catches an external symlink into a repository even
+  when the selected path and the cwd are outside it; on platforms
+  without a descriptor path, the pre-open symlink target is used as a
+  conservative hint that can only classify a file as project-owned. An
+  explicit project file replaces the discovered project layer and keeps
+  the default global layer loaded, with no file applied twice; an
+  explicit external file replaces the default global layer.
+  A default global file that is physically shared with a project is
+  refused rather than silently stripped of trust. On Linux the
+  descriptor's real path comes from `/proc/self/fd` (other platforms
+  rely on the inode identity scan), which closes the
+  classify-then-reopen substitution: the bytes decoded always belong to
+  the descriptor classified. A process that renames an already-open
+  project file out of the tree before classification can still make it
+  look user-owned, on any platform whose descriptor path reports the
+  current name; that residual rename race is documented, not claimed
+  impossible. A hard link created outside every relevant project (an
+  external directory that is not itself a project) cannot be attributed
+  to a project without a filesystem-wide scan; it stays a user-selected
+  external config, and creating that alias requires write access outside
+  the repository.
+- **Authority fields are global-only (NEW-01/02/03)**: besides the two
+  trust flags, the trusted layer exclusively selects `storage.driver`
+  and `storage.path` (the evidence store), `workspace.path`, the whole
+  `gstack` block (skill library location and enablement; discovery never
+  considers `./gstack` inside the audited repository), and the minimum
+  of `execution.require_approval_for` (a project may add categories,
+  never remove the trusted ones). Opening a database that contains
+  triggers or views beyond the schema's maintained-counter trigger is
+  refused, so a preloaded copy cannot fabricate evidence through an
+  active schema object. Residual limits (A5-04/A5-05): external agents
+  run with the user's permissions and are not sandboxed, so an agent
+  that already has write access to the user's home can tamper with the
+  trusted database files directly; and a store preloaded with forged
+  rows but no extra trigger or view still passes the schema check. A
+  user-created trigger or view in the evidence database makes it
+  unusable — commands report `untrusted schema objects` until the object
+  is dropped. The guarantee is that neither the repository nor its
+  configuration can *select* the evidence store.
+- **Trusted verification baseline (AUD-A506-1)**: the trusted layer also
+  owns `verification.enabled`, `verification.timeout`,
+  `verification.presets`, `verification.auto` and `verification.pre_agent`,
+  because they determine which checks can justify a delivery. A project
+  cannot remove, replace or disable them: the trusted names are kept
+  first and verbatim, project-only names are appended once (duplicates
+  cannot shadow a trusted check), and every attempt is reported by
+  `obelix config` as a verification override. The project layer
+  keeps its flexibility on non-authoritative settings (`app.*`, `ui.*`,
+  `agent.timeout`, `execution.mode`, `execution.max_parallel_tasks`) and
+  may only *widen* `execution.require_approval_for`. Command and agent
+  trust remain global-only, as does the named commands/agents they gate.
+- **Fail-closed severities (NEW-05)**: finding severities are a closed
+  set (`info`, `warning`, `blocking`). Any other value — empty,
+  mis-cased, unknown, or from a future version — is treated as blocking
+  at every gate and normalized to `blocking` on rebuild from storage.
 - **Redaction**: declared secret values are masked in persisted
   verification output and in streamed agent progress, including values
   split across chunks.

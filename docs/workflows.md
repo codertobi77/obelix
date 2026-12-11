@@ -450,7 +450,21 @@ The guarantees above are structural and worth stating precisely:
   deriving a category from the step id as well and by never letting a file
   *remove* a gate, but it cannot infer what an agent will actually do. This
   is the reason non-built-in definitions require review and
-  `--trust-workflow`; the flag is an acknowledgement, not a sandbox.
+  `--trust-workflow`; the flag is an acknowledgement, not a sandbox.  The flag acknowledges workflow *content* only: it never authorizes
+  an agent executable or a verification command, which require the
+  separate global trusts (`agent.trust_project_agents`,
+  `verification.trust_project_commands`) whenever they originate from
+  the project configuration. Both trusts are global-only and default
+  off: they are read exclusively from the user/global layer, never from
+  a project-origin file, whatever path selected it (`--config`,
+  `..`, a subdirectory, a copy, a symlink — including a symlink
+  selected from outside the repository — or a hard link). Selecting a
+  project file with `--config` keeps the global layer loaded. The same
+  trusted-layer rule selects the evidence store (`storage.*`), the
+  workspace location, the skill library (`gstack.*`, never discovered
+  inside the audited repository) and the minimum approval policy
+  (`execution.require_approval_for` is a union: projects may widen it,
+  never narrow it).
 - **Not guaranteed — semantic quality.** Checks verify an artifact exists and
   that required headings are real, whole-line headings outside code fences.
   They do not read the prose, verify claims, or detect a plausible but wrong

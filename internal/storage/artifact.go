@@ -64,7 +64,7 @@ func (s *Store) ListArtifacts(projectID string) ([]Artifact, error) {
 		q += ` WHERE project_id = ?`
 		args = append(args, projectID)
 	}
-	q += ` ORDER BY created_at, id`
+	q += ` ORDER BY ` + timeOrder("created_at", false, "id")
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list artifacts: %w", err)
@@ -83,7 +83,7 @@ func (s *Store) ListArtifacts(projectID string) ([]Artifact, error) {
 
 // ListRunArtifacts returns the artifacts produced by one run, oldest first.
 func (s *Store) ListRunArtifacts(runID string) ([]Artifact, error) {
-	rows, err := s.db.Query(artifactColumns+` FROM artifacts WHERE run_id = ? ORDER BY created_at, id`, runID)
+	rows, err := s.db.Query(artifactColumns+` FROM artifacts WHERE run_id = ? ORDER BY `+timeOrder("created_at", false, "id"), runID)
 	if err != nil {
 		return nil, fmt.Errorf("list run artifacts: %w", err)
 	}
@@ -173,7 +173,7 @@ func (s *Store) GetArtifactManifest(id string) (ArtifactManifest, error) {
 // ListProjectManifests returns the manifests of a project, newest first.
 func (s *Store) ListProjectManifests(projectID string) ([]ArtifactManifest, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, name, path, sha256, file_count, size_bytes, created_at
-		FROM artifact_manifests WHERE project_id = ? ORDER BY created_at DESC`, projectID)
+		FROM artifact_manifests WHERE project_id = ? ORDER BY `+timeOrder("created_at", true, "id"), projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list artifact manifests: %w", err)
 	}
@@ -184,7 +184,7 @@ func (s *Store) ListProjectManifests(projectID string) ([]ArtifactManifest, erro
 // ListRunManifests returns the manifests of one run, oldest first.
 func (s *Store) ListRunManifests(runID string) ([]ArtifactManifest, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, name, path, sha256, file_count, size_bytes, created_at
-		FROM artifact_manifests WHERE run_id = ? ORDER BY created_at`, runID)
+		FROM artifact_manifests WHERE run_id = ? ORDER BY `+timeOrder("created_at", false, "id"), runID)
 	if err != nil {
 		return nil, fmt.Errorf("list run manifests: %w", err)
 	}

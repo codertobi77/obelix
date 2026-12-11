@@ -755,7 +755,11 @@ func (e *Engine) executeStep(proj *storage.Project, run *storage.WorkflowRun, de
 	})
 	if execErr != nil || res == nil || res.ExitCode != 0 {
 		if ws != nil {
-			_ = e.deps.Store.SetWorkspaceState(ws.ID, storage.WorkspaceStateFailed)
+			if serr := e.deps.Store.SetWorkspaceState(ws.ID, storage.WorkspaceStateFailed); serr != nil {
+				// The attempt has already failed; the state error is
+				// preserved in the failure reason, never swallowed.
+				return e.failAttemptReason(proj, run, task, fmt.Sprintf("%s; recording workspace state: %v", describeAgentFailure(res, execErr), serr), res)
+			}
 		}
 		return e.failAttempt(proj, run, task, res, execErr)
 	}
@@ -1217,9 +1221,13 @@ func (e *Engine) collectUpstream(proj *storage.Project, run *storage.WorkflowRun
 			if a.Kind != kind {
 				continue
 			}
-			if cur, ok := latest[kind]; !ok || a.CreatedAt > cur.CreatedAt {
-				latest[kind] = a
-			}
+			// ListArtifacts returns the project's artifacts oldest first in
+			// the canonical storage order (instant, then id). Overwriting the
+			// slot keeps the last candidate — the same "latest" the evidence
+			// checker and the artifacts checker select. Comparing CreatedAt as
+			// text here would invert equal instants and mixed-precision
+			// legacy timestamps.
+			latest[kind] = a
 		}
 	}
 	docs := make([]UpstreamDoc, 0, len(step.Upstream))

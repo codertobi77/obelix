@@ -33,7 +33,7 @@ func (s *Store) ListExecutionAttempts(runID string) ([]ExecutionAttempt, error) 
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, step, attempt, agent_id, provider, status,
 			exit_code, timed_out, cancelled, duration_ms, stdout_path, stderr_path,
 			error, route, detection, started_at, finished_at, created_at
-		FROM execution_attempts WHERE run_id = ? ORDER BY created_at, attempt`, runID)
+		FROM execution_attempts WHERE run_id = ? ORDER BY `+timeOrder("created_at", false, "attempt", "id"), runID)
 	if err != nil {
 		return nil, fmt.Errorf("list execution attempts: %w", err)
 	}
@@ -46,7 +46,7 @@ func (s *Store) ListTaskAttempts(taskID string) ([]ExecutionAttempt, error) {
 	rows, err := s.db.Query(`SELECT id, project_id, run_id, task_id, step, attempt, agent_id, provider, status,
 			exit_code, timed_out, cancelled, duration_ms, stdout_path, stderr_path,
 			error, route, detection, started_at, finished_at, created_at
-		FROM execution_attempts WHERE task_id = ? ORDER BY attempt, created_at`, taskID)
+		FROM execution_attempts WHERE task_id = ? ORDER BY attempt, `+timeOrder("created_at", false, "id"), taskID)
 	if err != nil {
 		return nil, fmt.Errorf("list task attempts: %w", err)
 	}

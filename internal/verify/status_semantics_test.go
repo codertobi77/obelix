@@ -133,7 +133,9 @@ func TestGoPresetVisibilityWithoutGoModule(t *testing.T) {
 func TestRequiredNotApplicableBlocksCampaign(t *testing.T) {
 	dir := tempDir(t)
 	engine := New(nil, core.SystemClock())
-	report, err := engine.Run(context.Background(), Input{ProjectRoot: dir}, []Check{{
+	// Execute, not Run: checker semantics only; see
+	// TestEngineRunRequiresPersistence for the Run contract.
+	report, err := engine.Execute(context.Background(), Input{ProjectRoot: dir}, []Check{{
 		ID: "dependencies", Type: "dependencies", Required: true,
 	}})
 	if err != nil {
@@ -142,7 +144,7 @@ func TestRequiredNotApplicableBlocksCampaign(t *testing.T) {
 	if report.Passed() || report.Status != Blocked {
 		t.Fatalf("required not_applicable must block the campaign, got %+v", report)
 	}
-	report, err = engine.Run(context.Background(), Input{ProjectRoot: dir}, []Check{{
+	report, err = engine.Execute(context.Background(), Input{ProjectRoot: dir}, []Check{{
 		ID: "dependencies", Type: "dependencies", Required: false,
 	}})
 	if err != nil {

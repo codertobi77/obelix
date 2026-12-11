@@ -1,8 +1,9 @@
 app:
   name: ΦBelix
-  version: 0.6.4
+  version: 0.6.5
 
 workspace:
+  # Global-only: a project file cannot move the workspace.
   path: ~/.obelix
 
 agent:
@@ -10,6 +11,9 @@ agent:
   executable: ""
   arguments: []
   timeout: 1800
+  # Global-only and default off. When true, agent executables defined by the
+  # project configuration are approved. A project file can never set this.
+  # trust_project_agents: false
   # Optional multi-agent registry. The legacy block above remains valid and
   # becomes an implicit agent named "default" when executable is set.
   # Only environment variable *names* are configuration: values are read
@@ -29,17 +33,23 @@ agent:
   #     env: [ANTHROPIC_API_KEY]
 
 gstack:
+  # Global-only (path, enabled, auto_discover): the skill library is
+  # trusted user content. A project file cannot point it at repository
+  # files, and discovery never looks inside the audited repository.
   enabled: true
   path: ""
   auto_discover: true
 
 storage:
+  # Global-only: the evidence database is selected by the trusted user
+  # configuration and can never live where a project config points it.
   driver: sqlite
   path: ~/.obelix/data/obelix.db
 
 execution:
   mode: hybrid
   max_parallel_tasks: 1
+  # Global minimum: a project may add categories here, never remove these.
   require_approval_for:
     - architecture
     - scope_changes
@@ -50,6 +60,10 @@ execution:
 verification:
   enabled: true
   timeout: 300
+  # Global-only and default off. When true, verification commands declared
+  # by the project configuration are approved. A project file can never set
+  # this, whatever path selected it.
+  # trust_project_commands: false
   # Built-in Go presets (go-build/go-test/go-vet) become available only when
   # the project has a go.mod; they still run only when a check selects them.
   presets: true

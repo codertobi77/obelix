@@ -11,10 +11,25 @@ import (
 // including the implicit legacy agent named "default". Routes are applied
 // to the target agent's departments, and a zero per-agent timeout inherits
 // the global agent timeout.
+//
+// Provenance: when Load established a global snapshot and the global
+// layer did not trust project agents, only the globally approved
+// definitions survive — project modifications of an approved agent are
+// reverted to the global definition and project-only agents are dropped
+// (see BlockedProjectAgents). The legacy scalar fields were already
+// restored to their global values by Load.
 func (c *Config) EffectiveAgents() []AgentSpec {
-	out := make([]AgentSpec, 0, len(c.Agent.Agents)+1)
+	specs := c.Agent.Agents
+	if c.agentProvenanceLoaded && !c.Agent.TrustProjectAgents {
+		// The approved registry is exactly the global snapshot: YAML
+		// layer decoding may replace or append entries, so filtering
+		// the merged list could lose approved agents or keep project
+		// modifications. The snapshot cannot be widened by the project.
+		specs = cloneAgentSpecs(c.globalAgentSpecs)
+	}
+	out := make([]AgentSpec, 0, len(specs)+1)
 	hasDefaultID := false
-	for _, spec := range c.Agent.Agents {
+	for _, spec := range specs {
 		if spec.ID == "default" {
 			hasDefaultID = true
 		}
@@ -53,6 +68,115 @@ func (c *Config) EffectiveAgents() []AgentSpec {
 		}
 	}
 	return out
+}
+
+// cloneAgentSpecs deep-copies a registry snapshot for provenance.
+func cloneAgentSpecs(in []AgentSpec) []AgentSpec {
+	if in == nil {
+		return nil
+	}
+	out := make([]AgentSpec, len(in))
+	for i, spec := range in {
+		out[i] = spec
+		out[i].Arguments = append([]string(nil), spec.Arguments...)
+		out[i].Departments = append([]string(nil), spec.Departments...)
+		out[i].Env = append([]string(nil), spec.Env...)
+	}
+	return out
+}
+
+// approvedAgentIDs returns the agent IDs the global layer approved: its
+// registry entries plus the implicit legacy agent when a legacy
+// executable is configured.
+func approvedAgentIDs(specs []AgentSpec, legacyExecutable string) map[string]bool {
+	approved := map[string]bool{}
+	hasDefault := false
+	for _, spec := range specs {
+		approved[spec.ID] = true
+		if spec.ID == "default" {
+			hasDefault = true
+		}
+	}
+	if legacyExecutable != "" && !hasDefault {
+		approved["default"] = true
+	}
+	return approved
+}
+
+// projectBlockedAgentIDs lists registry IDs introduced by the project
+// layer that the global layer did not approve.
+func (c *Config) projectBlockedAgentIDs() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, spec := range c.Agent.Agents {
+		if c.trustedAgentIDs[spec.ID] || seen[spec.ID] {
+			continue
+		}
+		seen[spec.ID] = true
+		out = append(out, spec.ID)
+	}
+	return out
+}
+
+// BlockedProjectAgents returns the project-defined agent IDs dropped
+// because the global configuration does not trust project agents.
+func (c *Config) BlockedProjectAgents() []string {
+	if c == nil {
+		return nil
+	}
+	return append([]string(nil), c.blockedProjectAgents...)
+}
+
+// BlockedProjectCommands returns the project-defined verification
+// command names blocked because the global configuration does not
+// trust project commands.
+func (c *Config) BlockedProjectCommands() []string {
+	if c == nil {
+		return nil
+	}
+	return append([]string(nil), c.blockedProjectCommands...)
+}
+
+// BlockedProjectVerificationOverrides lists trusted verification fields
+// the project layer tried to change (for example verification.auto or
+// verification.enabled). Their effective values always come from the
+// global user layer; this list makes the refusal observable instead of
+// silently discarding the project's attempt.
+func (c *Config) BlockedProjectVerificationOverrides() []string {
+	if c == nil {
+		return nil
+	}
+	return append([]string(nil), c.blockedProjectVerificationOverrides...)
+}
+
+// projectBlockedCommandNames lists declared commands whose origin is
+// the project layer.
+func (c *Config) projectBlockedCommandNames() []string {
+	var out []string
+	for _, cmd := range c.Verification.Commands {
+		if c.VerificationCommandOrigin(cmd.Name) == "project" {
+			out = append(out, cmd.Name)
+		}
+	}
+	return out
+}
+
+// ProjectCommandBlocked reports whether a named command exists in the
+// merged configuration but comes from the project layer while the
+// global trust is off, so it must be refused before execution.
+func (c *Config) ProjectCommandBlocked(name string) bool {
+	if c == nil || c.Verification.TrustProjectCommands {
+		return false
+	}
+	if c.VerificationCommandOrigin(name) != "project" {
+		return false
+	}
+	for _, cmd := range c.Verification.Commands {
+		if cmd.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultAgentID returns the configured global fallback agent. It is

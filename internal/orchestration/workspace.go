@@ -115,7 +115,9 @@ func (e *Engine) captureChangeSet(proj *storage.Project, run *storage.WorkflowRu
 	status := storage.ChangeSetVerified
 	if err := e.deps.Workspaces.Verify(ws.Path, files); err != nil {
 		status = storage.ChangeSetFailed
-		_ = e.deps.Store.SetChangeSetStatus(changeSetID, status)
+		if serr := e.deps.Store.SetChangeSetStatus(changeSetID, status); serr != nil {
+			return nil, fmt.Errorf("change set verification: %w; also recording failed status: %v", err, serr)
+		}
 		return nil, fmt.Errorf("change set verification: %w", err)
 	}
 	if err := e.deps.Store.SetChangeSetStatus(changeSetID, status); err != nil {

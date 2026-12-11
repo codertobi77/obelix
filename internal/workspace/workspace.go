@@ -108,6 +108,11 @@ type Workspace struct {
 	Branch       string
 	Baseline     Snapshot
 	BaselineHash string
+	// Controls is the fingerprint of the security-relevant control paths
+	// (the `.obelix` directory and its config, the worktree `.git` pointer,
+	// Git HEAD/configuration and hooks) captured when the workspace was
+	// prepared. A change at capture time is a hard integrity failure.
+	Controls map[string]controlState
 }
 
 // Manager prepares and captures workspaces under one root directory.
@@ -170,6 +175,11 @@ func (m *Manager) Prepare(ctx context.Context, proj *storage.Project, runID stri
 	}
 	ws.Baseline = baseline
 	ws.BaselineHash = baseline.Hash()
+	controls, err := readControlState(dest)
+	if err != nil {
+		return cleanup(err)
+	}
+	ws.Controls = controls
 	ws.ID = core.NewID("wsp")
 	return ws, nil
 }
@@ -240,10 +250,20 @@ func prepareWorktree(ctx context.Context, ws *Workspace) error {
 
 // Capture computes the change set between the baseline and the current
 // workspace state. Content never leaves the workspace except as a bounded
-// patch and per-file hashes.
+// patch and per-file hashes. Control paths (the `.obelix` directory and its
+// config, the Git worktree pointer, HEAD, Git configuration and hooks) are
+// checked first: an agent that rewrites them fails the attempt instead of
+// hiding the change behind the excluded control directories.
 func (m *Manager) Capture(ws *Workspace) (*ChangeSet, error) {
 	if ws == nil {
 		return nil, errors.New("workspace: nil workspace")
+	}
+	controls, err := readControlState(ws.Path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: control state cannot be verified: %w", ErrControlPathChanged, err)
+	}
+	if changed := diffControlState(ws.Controls, controls); changed != "" {
+		return nil, fmt.Errorf("%w: %s", ErrControlPathChanged, changed)
 	}
 	after, err := snapshotTree(ws.Path, m.Limits)
 	if err != nil {
@@ -670,6 +690,7 @@ func gitTopLevel(ctx context.Context, dir string) (string, bool) {
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = gitControlEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
@@ -679,6 +700,39 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
 	}
 	return string(out), nil
+}
+
+// gitControlEnv returns the process environment without variables that let
+// an ambient shell select another repository or inject Git configuration.
+// ΦBelix always resolves paths and history in the repository it was given;
+// the standard system, global and per-repository configuration files still
+// apply normally. Keeping this sanitized environment shared by every Git
+// call also guarantees that the hooks directory fingerprinted by the control
+// policy is the one Git would use for the same workspace.
+func gitControlEnv() []string {
+	env := os.Environ()
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		// Windows environment names are case-insensitive, so normalize
+		// before matching; on Unix this only affects inert spellings of
+		// names Git itself reads in upper case.
+		key = strings.ToUpper(key)
+		switch key {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
+			"GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+			"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+			"GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+			"GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+			"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS":
+			continue
+		}
+		if strings.HasPrefix(key, "GIT_CONFIG_KEY_") || strings.HasPrefix(key, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered
 }
 
 func samePath(a, b string) bool {

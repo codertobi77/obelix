@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -143,6 +145,46 @@ func TestDevelopmentRunsInWorkspaceAndCapturesChangeSet(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(exportDir, "patch.diff")); err != nil {
 		t.Errorf("patch not exported: %v", err)
+	}
+
+	// SUBQ-05: the export must be a faithful round trip of the stored
+	// change set, not just a copy of the working files.
+	manifestData, err := os.ReadFile(filepath.Join(exportDir, "manifest.json"))
+	if err != nil {
+		t.Fatalf("manifest not exported: %v", err)
+	}
+	var manifest struct {
+		WorkspaceID  string `json:"workspace_id"`
+		Mode         string `json:"mode"`
+		Patch        string `json:"patch"`
+		PatchSHA256  string `json:"patch_sha256"`
+		BaselineHash string `json:"baseline_hash"`
+		AfterHash    string `json:"after_hash"`
+		Added        []struct {
+			Path   string `json:"path"`
+			SHA256 string `json:"sha256"`
+			Size   int64  `json:"size"`
+		} `json:"added"`
+	}
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		t.Fatalf("invalid manifest: %v\n%s", err, manifestData)
+	}
+	if manifest.WorkspaceID == "" || manifest.Mode != "copy" {
+		t.Errorf("manifest workspace identity lost: %+v", manifest)
+	}
+	if manifest.BaselineHash == "" || manifest.AfterHash == "" {
+		t.Errorf("manifest inventory hashes lost: %+v", manifest)
+	}
+	sum := sha256.Sum256([]byte(manifest.Patch))
+	if manifest.PatchSHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("manifest patch hash does not match its patch")
+	}
+	if !strings.Contains(manifest.Patch, "+func main()") {
+		t.Errorf("manifest patch lost the change: %q", manifest.Patch)
+	}
+	if len(manifest.Added) != 1 || manifest.Added[0].Path != "implementation.txt" ||
+		manifest.Added[0].SHA256 == "" || manifest.Added[0].Size == 0 {
+		t.Errorf("manifest changed-file metadata lost: %+v", manifest.Added)
 	}
 }
 

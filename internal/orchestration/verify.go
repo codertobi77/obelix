@@ -31,13 +31,13 @@ func (e *Engine) runVerification(proj *storage.Project, run *storage.WorkflowRun
 		// Review, Delivery) verify the change set captured by the latest
 		// Development attempt: integrity and secret checks need that
 		// context and must inspect the same tree the agent reported on.
-		cs, wsPath, files, err := e.latestChangeContext(run.ID)
+		cs, wsPath, baselineHash, files, err := e.latestChangeContext(run.ID)
 		if err != nil {
 			return fmt.Errorf("verification context: %w", err)
 		}
 		if cs != nil {
 			in.ChangeSetID = cs.ID
-			in.ChangeSet = verify.ChangeSetFromStored(cs, files, "")
+			in.ChangeSet = verify.ChangeSetFromStoredWithBaseline(cs, files, "", baselineHash)
 			in.ChangeSetHash = verify.FingerprintChangeSet(cs, files)
 			in.DevelopmentAttemptID = cs.AttemptID
 			in.WorkspacePath = wsPath
@@ -75,11 +75,11 @@ func (e *Engine) runPreAgentChecks(proj *storage.Project, run *storage.WorkflowR
 		Cfg:         e.deps.Cfg,
 		Clock:       e.deps.Clock,
 	}
-	if cs, ws, files, err := e.latestChangeContext(run.ID); err != nil {
+	if cs, ws, baselineHash, files, err := e.latestChangeContext(run.ID); err != nil {
 		return fmt.Errorf("pre-agent verification context: %w", err)
 	} else if cs != nil {
 		in.ChangeSetID = cs.ID
-		in.ChangeSet = verify.ChangeSetFromStored(cs, files, "")
+		in.ChangeSet = verify.ChangeSetFromStoredWithBaseline(cs, files, "", baselineHash)
 		in.ChangeSetHash = verify.FingerprintChangeSet(cs, files)
 		in.DevelopmentAttemptID = cs.AttemptID
 		in.WorkspacePath = ws
@@ -124,13 +124,13 @@ func (e *Engine) verificationInput(proj *storage.Project, run *storage.WorkflowR
 }
 
 // latestChangeContext returns the most recent change set of a run with
-// the path of its workspace snapshot. It is used by steps that inspect
-// the work of an earlier Development attempt instead of producing their
-// own.
-func (e *Engine) latestChangeContext(runID string) (change *storage.ChangeSet, workspacePath string, files []storage.ChangedFile, err error) {
+// the path and baseline inventory hash of its workspace snapshot. It is
+// used by steps that inspect the work of an earlier Development attempt
+// instead of producing their own.
+func (e *Engine) latestChangeContext(runID string) (change *storage.ChangeSet, workspacePath string, baselineHash string, files []storage.ChangedFile, err error) {
 	sets, err := e.deps.Store.ListRunChangeSets(runID)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", "", nil, err
 	}
 	for i := len(sets) - 1; i >= 0; i-- {
 		cs := sets[i]
@@ -143,11 +143,11 @@ func (e *Engine) latestChangeContext(runID string) (change *storage.ChangeSet, w
 		}
 		changed, err := e.deps.Store.ListChangedFiles(cs.ID)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", "", nil, err
 		}
-		return &cs, snap.Path, changed, nil
+		return &cs, snap.Path, snap.InventoryHash, changed, nil
 	}
-	return nil, "", nil, nil
+	return nil, "", "", nil, nil
 }
 
 // runCheckSuite executes one suite and records it in an order that can
@@ -174,8 +174,15 @@ func (e *Engine) runCheckSuite(proj *storage.Project, run *storage.WorkflowRun, 
 			Status: verify.Failed, Summary: "workspace changed during verification",
 			Error: immutErr.Error(),
 		})
-		_ = e.deps.Verifier.Persist(in, report)
-		_ = e.saveReportArtifact(proj, run, task, step, in, report, kind)
+		// Recording the failed campaign is best-effort evidence, but its
+		// failure is never swallowed: the step fails either way and the
+		// combined error keeps both causes visible.
+		if perr := e.deps.Verifier.Persist(in, report); perr != nil {
+			return fmt.Errorf("a verification command modified the workspace: %w; also recording the failed campaign: %v", immutErr, perr)
+		}
+		if aerr := e.saveReportArtifact(proj, run, task, step, in, report, kind); aerr != nil {
+			return fmt.Errorf("a verification command modified the workspace: %w; also saving the %s artifact: %v", immutErr, kind, aerr)
+		}
 		return fmt.Errorf("a verification command modified the workspace: %w", immutErr)
 	}
 
@@ -268,7 +275,14 @@ func suiteUsesProjectDir(in verify.Input, checks []verify.Check) bool {
 			continue
 		}
 		name, _ := c.Params["name"].(string)
-		if cmd, ok := in.Cfg.VerificationCommand(in.ProjectRoot, name); ok && cmd.WorkingDirectory == "project" {
+		cmd, ok := in.Cfg.VerificationCommand(in.ProjectRoot, name)
+		if !ok {
+			continue
+		}
+		// The effective directory mirrors commandChecker: an explicit
+		// "project", or the empty default when no workspace was
+		// captured (the command then runs in the project root).
+		if cmd.WorkingDirectory == "project" || (cmd.WorkingDirectory == "" && in.WorkspacePath == "") {
 			return true
 		}
 	}
